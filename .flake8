@@ -1,0 +1,6 @@
+[flake8]
+max-line-length = 130
+# Fixture'larni `from test_gateway import env, client` bilan olish pytest andozasi: F811 yolg'on signal
+per-file-ignores =
+    test_mpp_integration.py:F811
+    test_v22_integration.py:F811
