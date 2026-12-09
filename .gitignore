@@ -90,3 +90,6 @@ dist/
 
 *.spec
 
+
+pytest_out.txt
+PATCH_*.diff
