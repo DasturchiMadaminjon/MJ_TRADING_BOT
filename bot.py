@@ -354,8 +354,21 @@ class GeminiBot:
                 self.db.update_signal_result(p_id, 'LOSS')
                 continue
 
-            # 2. Timeout (12 soatdan oshsa)
+            # 2. Timeout (48 soatdan oshgan eski signallarni spamsiz EXPIRED qilish)
+            if elapsed_hours >= 48.0:
+                self.db.update_signal_result(p_id, 'EXPIRED')
+                continue
+
+            # 12 - 48 soat oralig'idagi signallar: har bir simbol uchun bitta xabar (spam yo'q)
             if elapsed_hours >= 12.0:
+                if not hasattr(self, '_timeout_alerted_syms'):
+                    self._timeout_alerted_syms = {}
+                last_t = self._timeout_alerted_syms.get(p_sym, 0)
+                if time.time() - last_t < 3600:
+                    self.db.update_signal_result(p_id, 'TIMEOUT')
+                    continue
+                self._timeout_alerted_syms[p_sym] = time.time()
+
                 pnl = curr_p - p_entry if p_dir == 'BUY' else p_entry - curr_p
                 pnl_perc = (pnl / p_entry) * 100 if p_entry else 0.0
                 quote_currency = p_sym.split('/')[-1] if '/' in p_sym else 'USDT'
