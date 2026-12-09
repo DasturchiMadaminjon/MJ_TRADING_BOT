@@ -33,11 +33,22 @@ jobs:
           pip install --upgrade pip
           pip install buildozer cython==0.29.36
           python - << 'EOF'
-          import buildozer.targets.android as ba, pathlib
+          import buildozer.targets.android as ba, pathlib, re
           p = pathlib.Path(ba.__file__)
           txt = p.read_text(encoding="utf-8")
-          txt = txt.replace("if 'build-tools;' in line", "if 'build-tools;' in line and '-rc' not in line and 'rc' not in line")
+          txt, n1 = re.subn(
+              r"if not line\.strip\(\)\.startswith\((['\"])build-tools;\1\):",
+              r"if not line.strip().startswith(\1build-tools;\1) or 'rc' in line.split('|')[0].lower():",
+              txt,
+          )
+          txt, n2 = re.subn(
+              r"latest_v_build_tools\s*=\s*sorted\(available_v_build_tools\)\[-1\]",
+              "latest_v_build_tools = sorted([v for v in available_v_build_tools if 'rc' not in str(v).lower()])[-1]",
+              txt,
+          )
+          assert n1 > 0 or n2 > 0, "Buildozer android.py patch did not match!"
           p.write_text(txt, encoding="utf-8")
+          print(f"Patched android.py: n1={n1}, n2={n2}")
           EOF
       - name: Prepare Client Spec & Build APK
         run: |
@@ -72,11 +83,22 @@ jobs:
           pip install --upgrade pip
           pip install buildozer cython==0.29.36
           python - << 'EOF'
-          import buildozer.targets.android as ba, pathlib
+          import buildozer.targets.android as ba, pathlib, re
           p = pathlib.Path(ba.__file__)
           txt = p.read_text(encoding="utf-8")
-          txt = txt.replace("if 'build-tools;' in line", "if 'build-tools;' in line and '-rc' not in line and 'rc' not in line")
+          txt, n1 = re.subn(
+              r"if not line\.strip\(\)\.startswith\((['\"])build-tools;\1\):",
+              r"if not line.strip().startswith(\1build-tools;\1) or 'rc' in line.split('|')[0].lower():",
+              txt,
+          )
+          txt, n2 = re.subn(
+              r"latest_v_build_tools\s*=\s*sorted\(available_v_build_tools\)\[-1\]",
+              "latest_v_build_tools = sorted([v for v in available_v_build_tools if 'rc' not in str(v).lower()])[-1]",
+              txt,
+          )
+          assert n1 > 0 or n2 > 0, "Buildozer android.py patch did not match!"
           p.write_text(txt, encoding="utf-8")
+          print(f"Patched android.py: n1={n1}, n2={n2}")
           EOF
       - name: Prepare Admin Spec & Build APK
         run: |
