@@ -242,6 +242,27 @@ class TelegramNotifier:
         ], 'resize_keyboard': True}
         await self.send(status_text, cid=uid, kb=json.dumps(ikb))
 
+        accs = self.mt5.list_accounts()
+        acc_rows = []
+        for a in accs:
+            badge = "🟢" if a.get("is_active") else "⚪"
+            tag = " [FAOL]" if a.get("is_active") else ""
+            copy_ic = "🤖" if a.get("auto_copy") else "⏸"
+            acc_rows.append([{
+                'text': f"{badge} #{a['id']} {a['login']} ({a['server']}){tag} {copy_ic}",
+                'callback_data': f"mt5_acc_view:{a['id']}"
+            }])
+        acc_rows.append([
+            {'text': "➕ Yangi Hisob Qo'shish", 'callback_data': "mt5_acc_add"},
+            {'text': "🌐 Barcha Hisoblar", 'callback_data': "mt5_acc_all"},
+        ])
+        await self.send(
+            f"🏦 <b>Saqlangan MT5 Hisoblar ({len(accs)} ta):</b>\n"
+            f"<i>Hisobni tanlab ochiq bitimlar, margin, pro statistika va Auto-Copy ni boshqaring:</i>",
+            cid=uid,
+            kb=json.dumps({'inline_keyboard': acc_rows})
+        )
+
     async def _send_open_positions(self, uid: str):
         acc = self.mt5.get_account_info()
         if not acc.get("connected"):
@@ -252,13 +273,33 @@ class TelegramNotifier:
             await self.send("📊 <b>Ochiq Bitimlar:</b>\n\n⏳ Hozircha ochiq pozitsiya yo'q.", cid=uid)
             return
 
+        robots_by_magic = {}
+        if hasattr(self, "robots") and self.robots:
+            for rob in self.robots.list_robots():
+                if rob.get("magic"):
+                    robots_by_magic[int(rob["magic"])] = rob
+
         total_pnl = sum(p["profit"] for p in positions)
         lines = [f"📊 <b>Ochiq Bitimlar ({len(positions)} ta) | Jami P&L: ${total_pnl:+,.2f}</b>\n"]
         inline_rows = []
         for p in positions[:15]:
             icon = "🟢" if p["type"] == "BUY" else "🔴"
+            magic = int(p.get("magic") or 0)
+            rob = robots_by_magic.get(magic)
+            if rob:
+                src_label = f"🤖 #{rob['id']} {rob['name']} (Magic: <code>{magic}</code>)"
+            elif magic == 272026:
+                src_label = "🚀 Titan Auto-Trade (Magic: <code>272026</code>)"
+            elif magic:
+                src_label = f"🔢 Magic: <code>{magic}</code>"
+            else:
+                src_label = "👤 Qo'lda / Boshqa (Magic: <code>0</code>)"
+            cmt = (p.get("comment") or "").strip()
+            if cmt:
+                src_label += f" | 💬 <code>{cmt}</code>"
             lines.append(
                 f"{icon} <b>#{p['ticket']} {p['symbol']}</b> {p['type']} {p['volume']} Lot\n"
+                f"   {src_label}\n"
                 f"   Kirish: <code>{p['price_open']}</code> → Joriy: <code>{p['price_current']}</code>\n"
                 f"   SL: <code>{p['sl']}</code> | TP: <code>{p['tp']}</code> | P&L: <b>${p['profit']:+.2f}</b>"
             )
@@ -267,6 +308,145 @@ class TelegramNotifier:
                 {'text': f"❌ Yopish #{p['ticket']}", 'callback_data': f"mt5_close:{p['ticket']}"},
             ])
         await self.send("\n".join(lines), cid=uid, kb=json.dumps({'inline_keyboard': inline_rows}))
+
+    async def _send_account_dashboard(self, uid: str, acc_id: int):
+        data = self.mt5.get_account_analytics(acc_id, days=30, restore_active=True)
+        rec = data.get("account_record") or self.mt5.get_account_record(acc_id)
+        if not rec:
+            await self.send("❌ Hisob topilmadi.", cid=uid)
+            return
+        if not data.get("connected"):
+            kb = {'inline_keyboard': [
+                [{'text': "📁 Terminal Yo'li Kiritish", 'callback_data': f"mt5_acc_path:{acc_id}"}],
+                [{'text': "🗑 Hisobni O'chirish", 'callback_data': f"mt5_acc_del:{acc_id}"},
+                 {'text': "🔙 Hisoblar Ro'yxati", 'callback_data': "mt5_acc_list"}],
+            ]}
+            await self.send(
+                f"🔴 <b>HISOB #{rec['id']}: {rec['login']}</b> ({rec['server']})\n"
+                f"Ulanib bo'lmadi:\n{data.get('error', 'Noma’lum xato')}",
+                cid=uid, kb=json.dumps(kb)
+            )
+            return
+
+        inf = data["info"]
+        st = data["stats_30d"]
+        pos_cnt = len(data.get("positions", []))
+        active_txt = "🟢 FAOL HISOB" if rec.get("is_active") else "⚪ Zaxira / Qo'shimcha"
+        copy_btn = "🤖 Auto-Copy: 🟢 YOQ" if rec.get("auto_copy") else "🤖 Auto-Copy: 🔴 O'CH"
+        t_path = rec.get("terminal_path") or "Standart (Avto)"
+        ml_txt = f"{inf['margin_level']:.1f}%" if inf["margin"] > 0 else "∞ (Yuklanish yo'q)"
+
+        msg = (
+            f"🏦 <b>HISOB #{rec['id']} — {inf['login']}</b> [{inf['trade_mode']}]\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"🔖 Holat: <b>{active_txt}</b>\n"
+            f"🏢 Broker: <b>{inf['company'] or inf['server']}</b> ({inf['server']})\n"
+            f"⚖️ Yelkaa (Leverage): <b>1:{inf['leverage']}</b> | 💱 Valyuta: <b>{inf['currency']}</b>\n"
+            f"📁 Terminal: <code>{t_path}</code>\n\n"
+            f"💰 <b>Balans:</b> ${inf['balance']:,.2f} | 📈 <b>Equity:</b> ${inf['equity']:,.2f}\n"
+            f"📊 <b>Floating P&L:</b> ${inf['profit']:+,.2f} ({inf['floating_pct']:+.2f}%)\n"
+            f"🔒 <b>Margin:</b> ${inf['margin']:,.2f} | 🆓 <b>Free Margin:</b> ${inf['free_margin']:,.2f}\n"
+            f"📐 <b>Margin Level:</b> {ml_txt}\n"
+            f"🛡 <b>Kunlik P&L:</b> ${data['daily_pnl']:+,.2f} ({data['daily_dd_pct']:+.2f}% / Limit -{data['daily_limit_pct']}%)\n\n"
+            f"📌 <b>Ochiq Bitimlar:</b> {pos_cnt} ta\n"
+            f"🎯 <b>30 kunlik:</b> {st['trades']} ta bitim | Win-Rate: <b>{st['win_rate']}%</b> | PF: <b>{st['profit_factor']:.2f}</b>\n"
+            f"💵 <b>30 kun Sof P&L:</b> ${st['net_profit']:+,.2f} | 📉 <b>Max DD:</b> ${st['max_dd_usd']:,.2f} ({st['max_dd_pct']:.1f}%)"
+        )
+        kb = {'inline_keyboard': [
+            [{'text': f"📊 Ochiq Bitimlar ({pos_cnt})", 'callback_data': f"mt5_acc_pos:{acc_id}"},
+             {'text': "📈 Pro Statistika (30 kun)", 'callback_data': f"mt5_acc_pro:{acc_id}"}],
+            [{'text': "⚡ Faol Hisob Qilish", 'callback_data': f"mt5_acc_activate:{acc_id}"},
+             {'text': copy_btn, 'callback_data': f"mt5_acc_autocopy:{acc_id}"}],
+            [{'text': "📁 Terminal Yo'li", 'callback_data': f"mt5_acc_path:{acc_id}"},
+             {'text': "🗑 O'chirish", 'callback_data': f"mt5_acc_del:{acc_id}"}],
+            [{'text': "🔙 Hisoblar Ro'yxati", 'callback_data': "mt5_acc_list"}],
+        ]}
+        await self.send(msg, cid=uid, kb=json.dumps(kb))
+
+    async def _send_account_positions(self, uid: str, acc_id: int):
+        data = self.mt5.get_account_analytics(acc_id, days=7, restore_active=True)
+        rec = data.get("account_record")
+        if not data.get("connected"):
+            await self.send(f"🔴 Hisob #{acc_id} ulanmadi: {data.get('error', '')}", cid=uid)
+            return
+        positions = data.get("positions", [])
+        if not positions:
+            kb = {'inline_keyboard': [[{'text': "🔙 Hisob Paneliga", 'callback_data': f"mt5_acc_view:{acc_id}"}]]}
+            await self.send(f"📊 <b>Hisob #{acc_id} ({rec['login']}) — Ochiq Bitimlar:</b>\n\n⏳ Ochiq pozitsiya yo'q.", cid=uid, kb=json.dumps(kb))
+            return
+
+        robots_by_magic = {}
+        if hasattr(self, "robots") and self.robots:
+            for rob in self.robots.list_robots():
+                if rob.get("magic"):
+                    robots_by_magic[int(rob["magic"])] = rob
+
+        total_pnl = sum(p["profit"] for p in positions)
+        lines = [f"📊 <b>Hisob #{acc_id} ({rec['login']}) — Ochiq Bitimlar ({len(positions)} ta | P&L: ${total_pnl:+,.2f})</b>\n"]
+        inline_rows = []
+        for p in positions[:15]:
+            icon = "🟢" if p["type"] == "BUY" else "🔴"
+            magic = int(p.get("magic") or 0)
+            rob = robots_by_magic.get(magic)
+            if rob:
+                src = f"🤖 #{rob['id']} {rob['name']} (Magic: <code>{magic}</code>)"
+            elif magic == 272026:
+                src = "🚀 Titan Auto-Trade (Magic: <code>272026</code>)"
+            elif magic:
+                src = f"🔢 Magic: <code>{magic}</code>"
+            else:
+                src = "👤 Qo'lda (Magic: <code>0</code>)"
+            cmt = (p.get("comment") or "").strip()
+            if cmt:
+                src += f" | 💬 <code>{cmt}</code>"
+            lines.append(
+                f"{icon} <b>#{p['ticket']} {p['symbol']}</b> {p['type']} {p['volume']} Lot\n"
+                f"   {src}\n"
+                f"   Kirish: <code>{p['price_open']}</code> → Joriy: <code>{p['price_current']}</code>\n"
+                f"   SL: <code>{p['sl']}</code> | TP: <code>{p['tp']}</code> | Swap: ${p.get('swap', 0):+.2f} | P&L: <b>${p['profit']:+.2f}</b>"
+            )
+            inline_rows.append([
+                {'text': f"🛡 BU #{p['ticket']}", 'callback_data': f"mt5_acc_bu:{acc_id}:{p['ticket']}"},
+                {'text': f"❌ Yopish #{p['ticket']}", 'callback_data': f"mt5_acc_close:{acc_id}:{p['ticket']}"},
+            ])
+        inline_rows.append([{'text': "🔙 Hisob Paneliga", 'callback_data': f"mt5_acc_view:{acc_id}"}])
+        await self.send("\n".join(lines), cid=uid, kb=json.dumps({'inline_keyboard': inline_rows}))
+
+    async def _send_account_pro_stats(self, uid: str, acc_id: int):
+        data = self.mt5.get_account_analytics(acc_id, days=30, restore_active=True)
+        rec = data.get("account_record")
+        if not data.get("connected"):
+            await self.send(f"🔴 Hisob #{acc_id} ulanmadi: {data.get('error', '')}", cid=uid)
+            return
+        inf = data["info"]
+        st = data["stats_30d"]
+        msg = (
+            f"📈 <b>PRO TRADER STATISTIKASI — Hisob #{acc_id} ({inf['login']})</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"📅 Davr: <b>Oxirgi {st['days']} kun</b> | Server: <code>{inf['server']}</code>\n\n"
+            f"📊 <b>Bitimlar:</b> {st['trades']} ta (🟢 {st['wins']} Yutuq / 🔴 {st['losses']} Zarar)\n"
+            f"🎯 <b>Win-Rate:</b> {st['win_rate']}%\n"
+            f"⚡ <b>Profit Factor:</b> {st['profit_factor']:.2f}\n"
+            f"⚖️ <b>O'rtacha R:R:</b> 1 : {st['rr_ratio']:.2f}\n\n"
+            f"💵 <b>Sof Foyda (Net):</b> ${st['net_profit']:+,.2f}\n"
+            f"   ├ Gross Profit: <b>+${st['gross_profit']:,.2f}</b>\n"
+            f"   └ Gross Loss: <b>-${st['gross_loss']:,.2f}</b>\n\n"
+            f"📏 <b>O'rtacha Bitim:</b>\n"
+            f"   ├ O'rtacha Yutuq: <b>+${st['avg_win']:,.2f}</b>\n"
+            f"   └ O'rtacha Zarar: <b>-${st['avg_loss']:,.2f}</b>\n\n"
+            f"🏆 <b>Eng Katta Yutuq:</b> ${st['best_trade']:+,.2f}\n"
+            f"💥 <b>Eng Katta Zarar:</b> ${st['worst_trade']:+,.2f}\n"
+            f"🔥 <b>Max Yutuq Seriyasi:</b> {st['max_win_streak']} | ❄️ <b>Max Zarar Seriyasi:</b> {st['max_loss_streak']}\n"
+            f"📉 <b>Max Drawdown:</b> ${st['max_dd_usd']:,.2f} ({st['max_dd_pct']:.2f}%)\n\n"
+            f"⏱ <b>Qisqa Muddat:</b>\n"
+            f"   ├ Bugun (yopiq): <b>${st['today_pnl']:+,.2f}</b>\n"
+            f"   └ Oxirgi 7 kun: <b>${st['week_pnl']:+,.2f}</b>"
+        )
+        kb = {'inline_keyboard': [
+            [{'text': "📊 Ochiq Bitimlar", 'callback_data': f"mt5_acc_pos:{acc_id}"},
+             {'text': "🔙 Hisob Paneliga", 'callback_data': f"mt5_acc_view:{acc_id}"}]
+        ]}
+        await self.send(msg, cid=uid, kb=json.dumps(kb))
 
     async def _send_full_status(self, uid: str, bs: dict, cfg_full: dict):
         acc = self.mt5.get_account_info()
@@ -549,26 +729,25 @@ class TelegramNotifier:
                     await self.send("⚠️ Signal ma'lumotlari eskirgan. Yangi signal kuting.", cid=uid)
                     return off
                 target_tp = sig_data.get("tp2") or sig_data.get("tp1")
-                res = self.mt5.open_trade(
+                results = self.mt5.open_trade_all_accounts(
                     sig_data["symbol"], sig_data["direction"],
                     sig_data["lot"], sig_data["sl"], target_tp, comment="Titan 1-Click"
                 )
-                if res.get("ok"):
-                    self.db.add_mt5_trade(
-                        res["ticket"], sig_data["symbol"], sig_data["direction"],
-                        res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
-                    )
-                    await self.send(
-                        f"✅ <b>MT5 Savdo Ochildi!</b>\n"
-                        f"🎫 Ticket: <code>#{res['ticket']}</code>\n"
-                        f"🪙 Instrument: <b>{res['symbol']}</b> ({sig_data['direction'].upper()})\n"
-                        f"📦 Hajm: <b>{res['volume']} Lot</b>\n"
-                        f"💵 Kirish: <code>{res['price']}</code>\n"
-                        f"🛡 SL: <code>{res['sl']}</code> | 🎯 TP: <code>{res['tp']}</code>",
-                        cid=uid
-                    )
-                else:
-                    await self.send(f"❌ <b>MT5 Savdo Ochilmadi:</b>\n{res.get('error')}", cid=uid)
+                ok_lines = []
+                err_lines = []
+                for res in results:
+                    if res.get("ok"):
+                        self.db.add_mt5_trade(
+                            res["ticket"], sig_data["symbol"], sig_data["direction"],
+                            res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
+                        )
+                        ok_lines.append(
+                            f"✅ Hisob <code>{res.get('login')}</code>: 🎫 <code>#{res['ticket']}</code> | {res['volume']} Lot @ <code>{res['price']}</code>"
+                        )
+                    else:
+                        err_lines.append(f"❌ Hisob <code>{res.get('login')}</code>: {res.get('error', 'Xato')}")
+                summary_msg = f"🚀 <b>MT5 Savdo Natijasi ({sig_data['symbol']} {sig_data['direction'].upper()}):</b>\n" + "\n".join(ok_lines + err_lines)
+                await self.send(summary_msg, cid=uid)
                 return off
 
             elif d.startswith("rob_start:") and is_admin:
@@ -597,6 +776,13 @@ class TelegramNotifier:
                     return off
                 open_pos = self.mt5.get_positions_by_magic(rob["magic"])
                 flt_pnl = sum(p["profit"] for p in open_pos)
+                pos_lines = []
+                for p in open_pos[:10]:
+                    p_icon = "🟢" if p["type"] == "BUY" else "🔴"
+                    pos_lines.append(
+                        f"   {p_icon} <b>{p['symbol']}</b> {p['type']} {p['volume']} Lot | Kirish: <code>{p['price_open']}</code> | <b>${p['profit']:+.2f}</b>"
+                    )
+                pos_block = "\n" + "\n".join(pos_lines) if pos_lines else "\n   ⏳ Ushbu magic bo'yicha ochiq bitim yo'q."
                 hist = self.mt5.get_deals_summary_by_magic(rob["magic"], days=7)
                 wr = f"{(hist['wins'] / hist['trades'] * 100):.0f}%" if hist["trades"] else "0%"
                 await self.send(
@@ -604,7 +790,7 @@ class TelegramNotifier:
                     f"━━━━━━━━━━━━━━━━━━━━\n"
                     f"🔖 Tur: <b>{rob['type']}</b> | Magic: <code>{rob['magic']}</code>\n"
                     f"⚙️ Holat: <b>{rob['status']}</b> | Juftlik: {rob['symbol']} ({rob['timeframe']})\n\n"
-                    f"📈 <b>MT5 Ochiq Bitimlar:</b> {len(open_pos)} ta (P&L: <b>${flt_pnl:+,.2f}</b>)\n"
+                    f"📈 <b>MT5 Ochiq Bitimlar:</b> {len(open_pos)} ta (P&L: <b>${flt_pnl:+,.2f}</b>){pos_block}\n\n"
                     f"📅 <b>Oxirgi 7 kun:</b> {hist['trades']} ta yopiq bitim | Win-rate: <b>{wr}</b> | Sof P&L: <b>${hist['profit']:+,.2f}</b>",
                     cid=uid
                 )
@@ -632,6 +818,121 @@ class TelegramNotifier:
                 ok, msg = self.robots.delete_robot(rid)
                 await self.send(msg, cid=uid)
                 await self._send_robots_menu(uid)
+                return off
+
+            elif d == "mt5_acc_list" and is_admin:
+                await self._send_mt5_menu(uid)
+                return off
+
+            elif d == "mt5_acc_add" and is_admin:
+                self.user_states[uid] = "wait_mt5_login"
+                await self.send("🔑 <b>Yangi MT5 Hisob Qo'shish</b>\n\n1/4-qadam: <b>Login (hisob raqami)</b> ni kiriting:\n<i>(Bekor qilish uchun /cancel yozing)</i>", cid=uid)
+                return off
+
+            elif d == "mt5_acc_all" and is_admin:
+                await self.send("⏳ Barcha saqlangan hisoblar tekshirilmoqda...", cid=uid)
+                summ = self.mt5.get_all_accounts_summary()
+                lines = ["🌐 <b>BARCHA MT5 HISOBLAR HOLATI</b>\n━━━━━━━━━━━━━━━━━━━━"]
+                for item in summ["accounts"]:
+                    rec = item["record"]
+                    if item.get("connected"):
+                        st_ic = "🟢" if rec.get("is_active") else "🔵"
+                        lines.append(
+                            f"{st_ic} <b>#{rec['id']} {rec['login']}</b> [{item['trade_mode']}]\n"
+                            f"   Balans: <b>${item['balance']:,.2f}</b> | Equity: <b>${item['equity']:,.2f}</b> | P&L: <b>${item['profit']:+,.2f}</b> | Bitim: {item['positions_count']} ta"
+                        )
+                    else:
+                        lines.append(f"🔴 <b>#{rec['id']} {rec['login']}</b> ({rec['server']}): Ulanmadi")
+                lines.append(
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"💰 <b>Jami Balans:</b> ${summ['total_balance']:,.2f}\n"
+                    f"📈 <b>Jami Equity:</b> ${summ['total_equity']:,.2f}\n"
+                    f"📊 <b>Jami Floating P&L:</b> ${summ['total_profit']:+,.2f} | 📌 Bitimlar: {summ['total_positions']} ta"
+                )
+                kb = {'inline_keyboard': [[{'text': "🔙 Hisoblar Ro'yxati", 'callback_data': "mt5_acc_list"}]]}
+                await self.send("\n".join(lines), cid=uid, kb=json.dumps(kb))
+                return off
+
+            elif d.startswith("mt5_acc_view:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_view:", ""))
+                await self._send_account_dashboard(uid, acc_id)
+                return off
+
+            elif d.startswith("mt5_acc_pos:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_pos:", ""))
+                await self._send_account_positions(uid, acc_id)
+                return off
+
+            elif d.startswith("mt5_acc_pro:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_pro:", ""))
+                await self._send_account_pro_stats(uid, acc_id)
+                return off
+
+            elif d.startswith("mt5_acc_activate:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_activate:", ""))
+                ok, msg = self.mt5.connect_account(acc_id, set_active=True)
+                await self.send(f"{'✅' if ok else '❌'} {msg}", cid=uid)
+                await self._send_account_dashboard(uid, acc_id)
+                return off
+
+            elif d.startswith("mt5_acc_autocopy:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_autocopy:", ""))
+                ok, val = self.mt5.toggle_auto_copy(acc_id)
+                if ok:
+                    await self.send(f"🤖 Hisob #{acc_id} uchun Auto-Copy: <b>{'🟢 YOQILDI' if val else '🔴 O‘CHIRILDI'}</b>", cid=uid)
+                await self._send_account_dashboard(uid, acc_id)
+                return off
+
+            elif d.startswith("mt5_acc_path:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_path:", ""))
+                self.temp_data[uid] = {"edit_acc_id": acc_id}
+                self.user_states[uid] = "wait_mt5_acc_path"
+                await self.send(
+                    f"📁 <b>Hisob #{acc_id} uchun MT5 terminal yo'lini kiriting:</b>\n"
+                    f"Masalan: <code>C:\\Program Files\\XMGlobal MT5\\terminal64.exe</code>\n"
+                    f"<i>(Standart terminalga qaytarish uchun <code>/skip</code> yozing)</i>",
+                    cid=uid
+                )
+                return off
+
+            elif d.startswith("mt5_acc_del:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_del:", ""))
+                rec = self.mt5.get_account_record(acc_id)
+                if not rec:
+                    await self.send("❌ Hisob topilmadi.", cid=uid)
+                    return off
+                kb = {'inline_keyboard': [
+                    [{'text': "✅ Ha, o'chirilsin", 'callback_data': f"mt5_acc_del_ok:{acc_id}"},
+                     {'text': "❌ Bekor qilish", 'callback_data': f"mt5_acc_view:{acc_id}"}]
+                ]}
+                await self.send(f"⚠️ <b>#{rec['id']} {rec['login']} ({rec['server']})</b> hisobini ro'yxatdan o'chirishni tasdiqlaysizmi?", cid=uid, kb=json.dumps(kb))
+                return off
+
+            elif d.startswith("mt5_acc_del_ok:") and is_admin:
+                acc_id = int(d.replace("mt5_acc_del_ok:", ""))
+                ok, msg = self.mt5.delete_account(acc_id)
+                await self.send(msg, cid=uid)
+                await self._send_mt5_menu(uid)
+                return off
+
+            elif d.startswith("mt5_acc_bu:") and is_admin:
+                _, acc_s, tkt_s = d.split(":")
+                acc_id, ticket = int(acc_s), int(tkt_s)
+                self.mt5.connect_account(acc_id, set_active=False)
+                ok, msg = self.mt5.move_to_breakeven(ticket)
+                self.mt5.restore_active_account()
+                await self.send(msg, cid=uid)
+                await self._send_account_positions(uid, acc_id)
+                return off
+
+            elif d.startswith("mt5_acc_close:") and is_admin:
+                _, acc_s, tkt_s = d.split(":")
+                acc_id, ticket = int(acc_s), int(tkt_s)
+                self.mt5.connect_account(acc_id, set_active=False)
+                ok, msg = self.mt5.close_position(ticket)
+                self.mt5.restore_active_account()
+                await self.send(msg, cid=uid)
+                await self._send_account_positions(uid, acc_id)
                 return off
 
             elif d.startswith("mt5_bu:") and is_admin:
@@ -1206,15 +1507,37 @@ class TelegramNotifier:
                 return off
 
             if current_state == "wait_mt5_server" and is_admin and t:
+                self.temp_data.setdefault(uid, {})["mt5_server"] = t.strip()
+                self.user_states[uid] = "wait_mt5_path"
+                await self.send(
+                    "4/4-qadam (ixtiyoriy): Agar parallel savdo uchun alohida MT5 terminali bo'lsa, "
+                    "<code>terminal64.exe</code> yo'lini kiriting.\n"
+                    "<i>Oddiy ulanish uchun <code>/skip</code> yozing:</i>",
+                    cid=uid
+                )
+                return off
+
+            if current_state == "wait_mt5_path" and is_admin and t:
                 creds = self.temp_data.pop(uid, {})
                 self.user_states.pop(uid, None)
                 login = creds.get("mt5_login")
                 password = creds.get("mt5_password", "")
-                server = t.strip()
+                server = creds.get("mt5_server", "")
+                t_path = "" if t.strip().lower() in ("/skip", "skip", "-") else t.strip()
                 await self.send(f"⏳ <code>{login}</code> ({server}) ga ulanilmoqda...", cid=uid)
-                ok, msg = self.mt5.connect(login, password, server, save=True)
+                ok, msg = self.mt5.connect(login, password, server, save=True, terminal_path=t_path)
                 await self.send(f"{'✅' if ok else '❌'} {msg}", cid=uid)
                 await self._send_mt5_menu(uid)
+                return off
+
+            if current_state == "wait_mt5_acc_path" and is_admin and t:
+                meta = self.temp_data.pop(uid, {})
+                self.user_states.pop(uid, None)
+                acc_id = int(meta.get("edit_acc_id", 0))
+                t_path = "" if t.strip().lower() in ("/skip", "skip", "-") else t.strip()
+                ok, msg = self.mt5.set_terminal_path(acc_id, t_path)
+                await self.send(msg, cid=uid)
+                await self._send_account_dashboard(uid, acc_id)
                 return off
 
             if current_state == "wait_mt5_dd" and is_admin and t:

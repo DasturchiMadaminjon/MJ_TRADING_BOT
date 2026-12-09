@@ -17,6 +17,42 @@ class MT5Client:
 
     def __init__(self, db):
         self.db = db
+        self._init_accounts_table()
+
+    def _init_accounts_table(self):
+        try:
+            self.db._execute_query(
+                """
+                CREATE TABLE IF NOT EXISTS mt5_accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    label TEXT DEFAULT '',
+                    login INTEGER NOT NULL,
+                    password TEXT NOT NULL,
+                    server TEXT NOT NULL,
+                    terminal_path TEXT DEFAULT '',
+                    is_active INTEGER DEFAULT 0,
+                    auto_copy INTEGER DEFAULT 1,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(login, server)
+                )
+                """
+            )
+            rows = self.db._execute_query("SELECT COUNT(*) FROM mt5_accounts", (), is_fetch=True)
+            cnt = int(rows[0][0]) if rows else 0
+            if cnt == 0:
+                login_str = self.db.get_setting("mt5_login", "").strip()
+                password = self.db.get_setting("mt5_password", "")
+                server = self.db.get_setting("mt5_server", "").strip()
+                if login_str.isdigit() and password and server:
+                    self.db._execute_query(
+                        """
+                        INSERT OR IGNORE INTO mt5_accounts (label, login, password, server, terminal_path, is_active, auto_copy)
+                        VALUES (?, ?, ?, ?, '', 1, 1)
+                        """,
+                        (f"{login_str} ({server})", int(login_str), password, server),
+                    )
+        except Exception as e:
+            logger.error(f"mt5_accounts init xatosi: {e}")
 
     def is_available(self) -> bool:
         return MT5_AVAILABLE
@@ -28,7 +64,9 @@ class MT5Client:
         login = int(login_str) if login_str.isdigit() else None
         return login, password, server
 
-    def connect(self, login: int, password: str, server: str, save: bool = True) -> Tuple[bool, str]:
+    def connect(
+        self, login: int, password: str, server: str, save: bool = True, terminal_path: str = ""
+    ) -> Tuple[bool, str]:
         if not MT5_AVAILABLE:
             return False, (
                 "MetaTrader5 kutubxonasi o'rnatilmagan.\n"
@@ -40,42 +78,50 @@ class MT5Client:
         except Exception:
             pass
 
-        # 1-usul: avval ochiq terminalga ulanib ko'rish
-        if mt5.initialize():
-            cur_info = mt5.account_info()
-            if cur_info is not None and int(cur_info.login) == int(login):
-                info = cur_info
+        t_path = (terminal_path or "").strip().strip('"').strip("'")
+        info = None
+        if t_path:
+            ok = mt5.initialize(path=t_path, login=int(login), password=password, server=server)
+            if not ok:
+                err = mt5.last_error()
+                return False, f"MT5 terminaliga ({t_path}) ulanib bo'lmadi: {err}"
+            info = mt5.account_info()
+        else:
+            # 1-usul: avval ochiq terminalga ulanib ko'rish
+            if mt5.initialize():
+                cur_info = mt5.account_info()
+                if cur_info is not None and int(cur_info.login) == int(login):
+                    info = cur_info
+                else:
+                    ok_login = mt5.login(int(login), password=password, server=server)
+                    if not ok_login:
+                        err = mt5.last_error()
+                        return False, (
+                            f"MT5 ga ulanib bo'lmadi: {err}\n"
+                            f"<i>Tekshiring: 1) Parol to'g'riligi, 2) MT5 terminali ochiqligi, "
+                            f"3) Server nomi ({server}) aniq mosligi.</i>"
+                        )
+                    info = mt5.account_info()
             else:
-                ok_login = mt5.login(int(login), password=password, server=server)
-                if not ok_login:
+                # 2-usul: to'g'ridan-to'g'ri initialize(login, password, server)
+                ok = mt5.initialize(login=int(login), password=password, server=server)
+                if not ok:
                     err = mt5.last_error()
                     return False, (
                         f"MT5 ga ulanib bo'lmadi: {err}\n"
-                        f"<i>Tekshiring: 1) Parol to'g'riligi, 2) XMGlobal MT5 terminali ochiqligi, "
+                        f"<i>Tekshiring: 1) Parol to'g'riligi, 2) MT5 terminali ochiqligi, "
                         f"3) Server nomi ({server}) aniq mosligi.</i>"
                     )
                 info = mt5.account_info()
-        else:
-            # 2-usul: to'g'ridan-to'g'ri initialize(login, password, server)
-            ok = mt5.initialize(login=int(login), password=password, server=server)
-            if not ok:
-                err = mt5.last_error()
-                return False, (
-                    f"MT5 ga ulanib bo'lmadi: {err}\n"
-                    f"<i>Tekshiring: 1) Parol to'g'riligi, 2) XMGlobal MT5 terminali ochiqligi, "
-                    f"3) Server nomi ({server}) aniq mosligi.</i>"
-                )
-            info = mt5.account_info()
 
         if info is None:
             err = mt5.last_error()
             return False, f"Hisob ma'lumotlari olinmadi: {err}"
 
         if save:
-            self.db.set_setting("mt5_login", str(login))
-            self.db.set_setting("mt5_password", password)
-            self.db.set_setting("mt5_server", server)
-            self.db.set_setting("mt5_enabled", "1")
+            self.add_or_update_account(
+                int(login), password, server, terminal_path=t_path, set_active=True
+            )
 
         return True, (
             f"Ulandi: <b>{info.login}</b> ({info.server})\n"
@@ -323,6 +369,7 @@ class MT5Client:
                 "sl": float(p.sl),
                 "tp": float(p.tp),
                 "profit": float(p.profit),
+                "magic": int(getattr(p, "magic", 0)),
                 "comment": p.comment,
             })
         return out
@@ -481,7 +528,8 @@ class MT5Client:
         return events
 
     def get_positions_by_magic(self, magic: int) -> list:
-        if not self.ensure_connected():
+        ok, _ = self.ensure_connected()
+        if not ok:
             return []
         res = []
         for p in (mt5.positions_get() or []):
@@ -493,6 +541,8 @@ class MT5Client:
                     "volume": float(p.volume),
                     "price_open": float(p.price_open),
                     "profit": float(p.profit),
+                    "magic": int(getattr(p, "magic", 0)),
+                    "comment": getattr(p, "comment", ""),
                 })
         return res
 
@@ -532,3 +582,403 @@ class MT5Client:
                 if p_val > 0:
                     wins += 1
         return {"connected": True, "trades": trades, "wins": wins, "profit": round(profit, 2)}
+
+
+    # ═══════════════════════════════════════════════════════════════
+    # KO'P HISOBLI (MULTI-ACCOUNT) BOSHQARUV VA PRO ANALITIKA
+    # ═══════════════════════════════════════════════════════════════
+    def list_accounts(self) -> List[Dict]:
+        rows = self.db._execute_query(
+            """
+            SELECT id, label, login, password, server, terminal_path, is_active, auto_copy, created_at
+            FROM mt5_accounts
+            ORDER BY is_active DESC, id ASC
+            """,
+            (),
+            is_fetch=True,
+        ) or []
+        return [
+            {
+                "id": int(r[0]),
+                "label": r[1] or f"{r[2]} ({r[4]})",
+                "login": int(r[2]),
+                "password": r[3],
+                "server": r[4],
+                "terminal_path": r[5] or "",
+                "is_active": int(r[6] or 0),
+                "auto_copy": int(r[7] if r[7] is not None else 1),
+                "created_at": r[8],
+            }
+            for r in rows
+        ]
+
+    def get_account_record(self, acc_id: int) -> Optional[Dict]:
+        rows = self.db._execute_query(
+            """
+            SELECT id, label, login, password, server, terminal_path, is_active, auto_copy, created_at
+            FROM mt5_accounts WHERE id = ?
+            """,
+            (int(acc_id),),
+            is_fetch=True,
+        ) or []
+        if not rows:
+            return None
+        r = rows[0]
+        return {
+            "id": int(r[0]),
+            "label": r[1] or f"{r[2]} ({r[4]})",
+            "login": int(r[2]),
+            "password": r[3],
+            "server": r[4],
+            "terminal_path": r[5] or "",
+            "is_active": int(r[6] or 0),
+            "auto_copy": int(r[7] if r[7] is not None else 1),
+            "created_at": r[8],
+        }
+
+    def get_active_account_record(self) -> Optional[Dict]:
+        accs = self.list_accounts()
+        for a in accs:
+            if a["is_active"]:
+                return a
+        return accs[0] if accs else None
+
+    def add_or_update_account(
+        self,
+        login: int,
+        password: str,
+        server: str,
+        terminal_path: str = "",
+        label: str = "",
+        set_active: bool = True,
+        auto_copy: bool = True,
+    ) -> int:
+        t_path = (terminal_path or "").strip().strip('"').strip("'")
+        lbl = (label or "").strip() or f"{login} ({server})"
+        existing = self.db._execute_query(
+            "SELECT id FROM mt5_accounts WHERE login = ? AND server = ?",
+            (int(login), server.strip()),
+            is_fetch=True,
+        )
+        if existing:
+            acc_id = int(existing[0][0])
+            self.db._execute_query(
+                "UPDATE mt5_accounts SET password = ?, label = ?, terminal_path = CASE WHEN ? != '' THEN ? ELSE terminal_path END WHERE id = ?",
+                (password, lbl, t_path, t_path, acc_id),
+            )
+        else:
+            self.db._execute_query(
+                """
+                INSERT INTO mt5_accounts (label, login, password, server, terminal_path, is_active, auto_copy)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (lbl, int(login), password, server.strip(), t_path, 1 if set_active else 0, 1 if auto_copy else 0),
+            )
+            row = self.db._execute_query(
+                "SELECT id FROM mt5_accounts WHERE login = ? AND server = ?",
+                (int(login), server.strip()),
+                is_fetch=True,
+            )
+            acc_id = int(row[0][0]) if row else 0
+
+        if set_active and acc_id:
+            self.db._execute_query("UPDATE mt5_accounts SET is_active = 0 WHERE id != ?", (acc_id,))
+            self.db._execute_query("UPDATE mt5_accounts SET is_active = 1 WHERE id = ?", (acc_id,))
+            self.db.set_setting("mt5_login", str(login))
+            self.db.set_setting("mt5_password", password)
+            self.db.set_setting("mt5_server", server.strip())
+            self.db.set_setting("mt5_enabled", "1")
+        return acc_id
+
+    def delete_account(self, acc_id: int) -> Tuple[bool, str]:
+        rec = self.get_account_record(acc_id)
+        if not rec:
+            return False, "Hisob topilmadi."
+        was_active = bool(rec["is_active"])
+        self.db._execute_query("DELETE FROM mt5_accounts WHERE id = ?", (int(acc_id),))
+        if was_active:
+            rem = self.list_accounts()
+            if rem:
+                nxt = rem[0]
+                self.db._execute_query("UPDATE mt5_accounts SET is_active = 1 WHERE id = ?", (nxt["id"],))
+                self.db.set_setting("mt5_login", str(nxt["login"]))
+                self.db.set_setting("mt5_password", nxt["password"])
+                self.db.set_setting("mt5_server", nxt["server"])
+            else:
+                self.db.set_setting("mt5_login", "")
+                self.db.set_setting("mt5_password", "")
+                self.db.set_setting("mt5_server", "")
+                self.db.set_setting("mt5_enabled", "0")
+        return True, f"🗑 Hisob o'chirildi: <b>{rec['login']}</b> ({rec['server']})"
+
+    def toggle_auto_copy(self, acc_id: int) -> Tuple[bool, int]:
+        rec = self.get_account_record(acc_id)
+        if not rec:
+            return False, 0
+        new_val = 0 if rec["auto_copy"] else 1
+        self.db._execute_query("UPDATE mt5_accounts SET auto_copy = ? WHERE id = ?", (new_val, int(acc_id)))
+        return True, new_val
+
+    def set_terminal_path(self, acc_id: int, path: str) -> Tuple[bool, str]:
+        rec = self.get_account_record(acc_id)
+        if not rec:
+            return False, "Hisob topilmadi."
+        clean_p = (path or "").strip().strip('"').strip("'")
+        self.db._execute_query("UPDATE mt5_accounts SET terminal_path = ? WHERE id = ?", (clean_p, int(acc_id)))
+        return True, f"✅ Terminal yo'li yangilandi: <code>{clean_p or 'Standart (Avto)'}</code>"
+
+    def connect_account(self, acc_id: int, set_active: bool = True) -> Tuple[bool, str]:
+        rec = self.get_account_record(acc_id)
+        if not rec:
+            return False, "Hisob topilmadi."
+        return self.connect(
+            rec["login"],
+            rec["password"],
+            rec["server"],
+            save=set_active,
+            terminal_path=rec.get("terminal_path", ""),
+        )
+
+    def restore_active_account(self) -> None:
+        active = self.get_active_account_record()
+        if not active or not MT5_AVAILABLE:
+            return
+        try:
+            cur = mt5.account_info()
+            if cur is not None and int(cur.login) == int(active["login"]):
+                return
+            self.connect(
+                active["login"],
+                active["password"],
+                active["server"],
+                save=False,
+                terminal_path=active.get("terminal_path", ""),
+            )
+        except Exception:
+            pass
+
+    def get_account_analytics(self, acc_id: Optional[int] = None, days: int = 30, restore_active: bool = True) -> Dict:
+        """Tanlangan hisob bo'yicha to'liq professional trader statistikasi, margin va ochiq bitimlarni qaytaradi."""
+        rec = self.get_account_record(acc_id) if acc_id else self.get_active_account_record()
+        if acc_id and not rec:
+            return {"connected": False, "error": "Hisob topilmadi."}
+
+        if rec:
+            ok, msg = self.connect_account(rec["id"], set_active=False)
+            if not ok:
+                if restore_active:
+                    self.restore_active_account()
+                return {"connected": False, "error": msg, "account_record": rec}
+        else:
+            ok, msg = self.ensure_connected()
+            if not ok:
+                return {"connected": False, "error": msg, "account_record": None}
+
+        try:
+            info = mt5.account_info()
+            if info is None:
+                return {"connected": False, "error": "MT5 hisob ma'lumoti olinmadi.", "account_record": rec}
+
+            trade_mode_map = {0: "DEMO", 1: "CONTEST", 2: "REAL"}
+            trade_mode = trade_mode_map.get(int(getattr(info, "trade_mode", 0)), "REAL")
+            balance = float(info.balance)
+            equity = float(info.equity)
+            margin = float(info.margin)
+            free_margin = float(info.margin_free)
+            margin_level = float(getattr(info, "margin_level", 0.0) or 0.0)
+            floating_pnl = float(info.profit)
+            floating_pct = (floating_pnl / balance * 100.0) if balance > 0 else 0.0
+
+            positions = []
+            for p in (mt5.positions_get() or []):
+                positions.append({
+                    "ticket": int(p.ticket),
+                    "symbol": p.symbol,
+                    "type": "BUY" if p.type == mt5.POSITION_TYPE_BUY else "SELL",
+                    "volume": float(p.volume),
+                    "price_open": float(p.price_open),
+                    "price_current": float(p.price_current),
+                    "sl": float(p.sl),
+                    "tp": float(p.tp),
+                    "swap": float(getattr(p, "swap", 0.0)),
+                    "profit": float(p.profit),
+                    "magic": int(getattr(p, "magic", 0)),
+                    "comment": getattr(p, "comment", ""),
+                })
+
+            from datetime import timedelta
+            now_utc = datetime.now(timezone.utc)
+            frm_utc = now_utc - timedelta(days=int(days))
+            today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+            week_start = now_utc - timedelta(days=7)
+
+            deals = mt5.history_deals_get(frm_utc, now_utc) or []
+            closed_pnls = []
+            today_pnl = 0.0
+            week_pnl = 0.0
+
+            for d in deals:
+                if getattr(d, "entry", 0) in (1, 2):  # OUT or INOUT
+                    p_val = float(getattr(d, "profit", 0.0)) + float(getattr(d, "commission", 0.0)) + float(getattr(d, "swap", 0.0))
+                    closed_pnls.append(p_val)
+                    d_time = datetime.fromtimestamp(int(getattr(d, "time", 0)), tz=timezone.utc)
+                    if d_time >= today_start:
+                        today_pnl += p_val
+                    if d_time >= week_start:
+                        week_pnl += p_val
+
+            trades = len(closed_pnls)
+            wins_list = [x for x in closed_pnls if x > 0]
+            losses_list = [x for x in closed_pnls if x < 0]
+            wins = len(wins_list)
+            losses = len(losses_list)
+            win_rate = (wins / trades * 100.0) if trades else 0.0
+            gross_profit = sum(wins_list)
+            gross_loss = abs(sum(losses_list))
+            net_profit = sum(closed_pnls)
+            profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (99.99 if gross_profit > 0 else 0.0)
+            avg_win = (gross_profit / wins) if wins else 0.0
+            avg_loss = (gross_loss / losses) if losses else 0.0
+            rr_ratio = (avg_win / avg_loss) if avg_loss > 0 else 0.0
+            best_trade = max(closed_pnls) if closed_pnls else 0.0
+            worst_trade = min(closed_pnls) if closed_pnls else 0.0
+
+            max_win_streak = 0
+            max_loss_streak = 0
+            cur_w = 0
+            cur_l = 0
+            cum = 0.0
+            peak = 0.0
+            max_dd_usd = 0.0
+            for val in closed_pnls:
+                if val > 0:
+                    cur_w += 1
+                    cur_l = 0
+                    max_win_streak = max(max_win_streak, cur_w)
+                elif val < 0:
+                    cur_l += 1
+                    cur_w = 0
+                    max_loss_streak = max(max_loss_streak, cur_l)
+                cum += val
+                if cum > peak:
+                    peak = cum
+                dd = peak - cum
+                if dd > max_dd_usd:
+                    max_dd_usd = dd
+
+            base_eq = max(balance, equity, 1.0)
+            max_dd_pct = (max_dd_usd / base_eq * 100.0) if max_dd_usd > 0 else 0.0
+            daily_total = today_pnl + floating_pnl
+            daily_dd_pct = (daily_total / balance * 100.0) if balance > 0 else 0.0
+            daily_limit_pct = float(self.db.get_setting("mt5_daily_dd_pct", "3.0"))
+
+            return {
+                "connected": True,
+                "account_record": rec,
+                "info": {
+                    "login": int(info.login),
+                    "server": info.server,
+                    "name": getattr(info, "name", ""),
+                    "company": getattr(info, "company", ""),
+                    "currency": getattr(info, "currency", "USD"),
+                    "leverage": int(getattr(info, "leverage", 0)),
+                    "trade_mode": trade_mode,
+                    "balance": balance,
+                    "equity": equity,
+                    "margin": margin,
+                    "free_margin": free_margin,
+                    "margin_level": margin_level,
+                    "profit": floating_pnl,
+                    "floating_pct": floating_pct,
+                },
+                "daily_pnl": round(daily_total, 2),
+                "daily_dd_pct": round(daily_dd_pct, 2),
+                "daily_limit_pct": daily_limit_pct,
+                "positions": positions,
+                "stats_30d": {
+                    "days": int(days),
+                    "trades": trades,
+                    "wins": wins,
+                    "losses": losses,
+                    "win_rate": round(win_rate, 1),
+                    "net_profit": round(net_profit, 2),
+                    "gross_profit": round(gross_profit, 2),
+                    "gross_loss": round(gross_loss, 2),
+                    "profit_factor": round(profit_factor, 2),
+                    "avg_win": round(avg_win, 2),
+                    "avg_loss": round(avg_loss, 2),
+                    "rr_ratio": round(rr_ratio, 2),
+                    "best_trade": round(best_trade, 2),
+                    "worst_trade": round(worst_trade, 2),
+                    "max_win_streak": max_win_streak,
+                    "max_loss_streak": max_loss_streak,
+                    "max_dd_usd": round(max_dd_usd, 2),
+                    "max_dd_pct": round(max_dd_pct, 2),
+                    "today_pnl": round(today_pnl, 2),
+                    "week_pnl": round(week_pnl, 2),
+                },
+            }
+        finally:
+            if restore_active:
+                self.restore_active_account()
+
+    def get_all_accounts_summary(self) -> Dict:
+        """Barcha saqlangan hisoblar bo'yicha umumiy balans, equity, P&L va bitimlar sonini yig'adi."""
+        accs = self.list_accounts()
+        items = []
+        tot_bal = 0.0
+        tot_eq = 0.0
+        tot_pnl = 0.0
+        tot_pos = 0
+        for rec in accs:
+            data = self.get_account_analytics(rec["id"], days=7, restore_active=False)
+            if data.get("connected"):
+                inf = data["info"]
+                pos_cnt = len(data.get("positions", []))
+                tot_bal += inf["balance"]
+                tot_eq += inf["equity"]
+                tot_pnl += inf["profit"]
+                tot_pos += pos_cnt
+                items.append({
+                    "record": rec,
+                    "connected": True,
+                    "balance": inf["balance"],
+                    "equity": inf["equity"],
+                    "profit": inf["profit"],
+                    "positions_count": pos_cnt,
+                    "trade_mode": inf["trade_mode"],
+                })
+            else:
+                items.append({
+                    "record": rec,
+                    "connected": False,
+                    "error": data.get("error", "Ulanmadi"),
+                })
+        self.restore_active_account()
+        return {
+            "accounts": items,
+            "total_balance": round(tot_bal, 2),
+            "total_equity": round(tot_eq, 2),
+            "total_profit": round(tot_pnl, 2),
+            "total_positions": tot_pos,
+        }
+
+    def open_trade_all_accounts(
+        self, symbol: str, direction: str, lot: Optional[float], sl: float, tp: float, comment: str = "Titan Multi"
+    ) -> List[Dict]:
+        """Auto-Copy yoqilgan barcha hisoblarda bir vaqtda savdo ochadi."""
+        accs = [a for a in self.list_accounts() if a.get("auto_copy")]
+        if not accs:
+            res = self.open_trade(symbol, direction, lot, sl, tp, comment=comment)
+            return [{"login": self.db.get_setting("mt5_login", ""), "server": self.db.get_setting("mt5_server", ""), **res}]
+
+        results = []
+        for rec in accs:
+            ok, msg = self.connect_account(rec["id"], set_active=False)
+            if not ok:
+                results.append({"login": rec["login"], "server": rec["server"], "ok": False, "error": msg})
+                continue
+            res = self.open_trade(symbol, direction, lot, sl, tp, comment=comment)
+            results.append({"login": rec["login"], "server": rec["server"], **res})
+        self.restore_active_account()
+        return results
