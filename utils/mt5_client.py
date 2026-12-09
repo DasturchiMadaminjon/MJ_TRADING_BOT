@@ -1,6 +1,11 @@
+import functools
 import logging
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Optional, Tuple, Dict, List
+from typing import Iterator, Optional, Tuple, Dict, List
+
+from utils import lot_sizing, mt5_stats
 
 logger = logging.getLogger(__name__)
 
@@ -12,11 +17,24 @@ except ImportError:
     MT5_AVAILABLE = False
 
 
+def _synchronized(method):
+    """MT5 moduli butun jarayon uchun BITTA ulanish. Hisob almashayotganda boshqa
+    oqim (monitor, Telegram, manager) noto'g'ri hisobga tegmasligi uchun qulf."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class MT5Client:
     """MetaTrader 5 bilan ishlash uchun yagona mijoz (ulanish, lot, savdo, BU, panic)."""
 
     def __init__(self, db):
         self.db = db
+        self._lock = threading.RLock()
         self._init_accounts_table()
 
     def _init_accounts_table(self):
@@ -64,6 +82,7 @@ class MT5Client:
         login = int(login_str) if login_str.isdigit() else None
         return login, password, server
 
+    @_synchronized
     def connect(
         self, login: int, password: str, server: str, save: bool = True, terminal_path: str = ""
     ) -> Tuple[bool, str]:
@@ -128,6 +147,7 @@ class MT5Client:
             f"Balans: <b>${info.balance:,.2f}</b> | Equity: <b>${info.equity:,.2f}</b>"
         )
 
+    @_synchronized
     def ensure_connected(self) -> Tuple[bool, str]:
         if not MT5_AVAILABLE:
             return False, "MetaTrader5 kutubxonasi o'rnatilmagan."
@@ -141,6 +161,7 @@ class MT5Client:
             return False, "MT5 login/parol/server saqlanmagan."
         return self.connect(login, password, server, save=False)
 
+    @_synchronized
     def disconnect(self) -> None:
         self.db.set_setting("mt5_enabled", "0")
         if MT5_AVAILABLE:
@@ -149,6 +170,7 @@ class MT5Client:
             except Exception:
                 pass
 
+    @_synchronized
     def get_account_info(self) -> Dict:
         if not MT5_AVAILABLE or self.db.get_setting("mt5_enabled", "0") != "1":
             return {"connected": False}
@@ -173,6 +195,7 @@ class MT5Client:
         }
 
     # ─── Symbol & Spread ───────────────────────────────────────────────────────
+    @_synchronized
     def resolve_symbol(self, sym: str) -> Optional[str]:
         if not MT5_AVAILABLE:
             return None
@@ -198,6 +221,7 @@ class MT5Client:
                     return s.name
         return None
 
+    @_synchronized
     def check_spread(self, mt5_sym: str) -> Tuple[bool, float, float]:
         max_pips = float(self.db.get_setting("mt5_max_spread_pips", "3.5"))
         info = mt5.symbol_info(mt5_sym)
@@ -211,6 +235,7 @@ class MT5Client:
         return (current_pips <= max_pips), current_pips, max_pips
 
     # ─── Kunlik Zarar Limiti (Daily Drawdown Guard) ───────────────────────────
+    @_synchronized
     def check_daily_drawdown(self) -> Tuple[bool, str, Dict]:
         limit_pct = float(self.db.get_setting("mt5_daily_dd_pct", "3.0"))
         acc = self.get_account_info()
@@ -221,15 +246,14 @@ class MT5Client:
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         deals = mt5.history_deals_get(day_start, now) or []
 
-        closed_pnl = 0.0
-        for d in deals:
-            if getattr(d, "entry", None) in (1, 2):
-                closed_pnl += float(d.profit) + float(d.swap) + float(d.commission)
-
+        # Depozit/yechish (BALANCE dealari) P&L ga aralashmaydi.
+        # Baza = kun boshidagi balans (hozirgi balans emas).
+        closed_pnl = mt5_stats.realized_pnl(deals)
         floating_pnl = acc["profit"]
-        total_day_pnl = closed_pnl + floating_pnl
-        start_balance = max(acc["balance"] - closed_pnl, 1.0)
-        dd_pct = round((-total_day_pnl / start_balance) * 100.0, 2) if total_day_pnl < 0 else 0.0
+        total_day_pnl, _base, change_pct = mt5_stats.daily_pnl_pct(
+            acc["balance"], closed_pnl, floating_pnl
+        )
+        dd_pct = round(-change_pct, 2) if change_pct < 0 else 0.0
 
         stats = {
             "closed_pnl": round(closed_pnl, 2),
@@ -246,37 +270,54 @@ class MT5Client:
         return True, "OK", stats
 
     # ─── Lot Hisoblash (Real Balance / Equity) ────────────────────────────────
-    def calculate_lot(self, sym: str, entry: float, sl: float, risk_perc: float) -> Optional[float]:
+    @staticmethod
+    def _tick_params(info) -> Tuple[float, float]:
+        """(tick_size, 1 tick zarar qiymati). Zarar uchun tick_value_loss afzal."""
+        t_size = float(getattr(info, "trade_tick_size", 0.0) or 0.0) or float(
+            getattr(info, "point", 0.0) or 0.0
+        )
+        t_val = float(getattr(info, "trade_tick_value_loss", 0.0) or 0.0) or float(
+            getattr(info, "trade_tick_value", 0.0) or 0.0
+        )
+        return t_size, t_val
+
+    @_synchronized
+    def calculate_lot_ex(
+        self, sym: str, entry: float, sl: float, risk_perc: float
+    ) -> Tuple[Optional[float], str]:
+        """Risk foiziga mos lot va sabab. Lot None bo'lsa, savdo ochilmasin."""
         acc = self.get_account_info()
         if not acc.get("connected"):
-            return None
+            return None, "MT5 ulanmagan."
         mt5_sym = self.resolve_symbol(sym)
         if not mt5_sym:
-            return None
+            return None, f"{sym} instrumenti topilmadi."
         info = mt5.symbol_info(mt5_sym)
         if info is None:
-            return None
+            return None, f"{mt5_sym} ma'lumoti olinmadi."
 
-        sl_dist = abs(float(entry) - float(sl))
-        if sl_dist <= 0:
-            return float(info.volume_min)
-
+        t_size, t_val = self._tick_params(info)
         base_capital = min(acc["balance"], acc["equity"])
-        risk_usd = base_capital * (float(risk_perc) / 100.0)
+        return lot_sizing.lot_for_risk(
+            base_capital,
+            float(risk_perc),
+            abs(float(entry) - float(sl)),
+            t_size,
+            t_val,
+            float(info.volume_min) or 0.01,
+            float(info.volume_max) or 100.0,
+            float(info.volume_step) or 0.01,
+        )
 
-        tick_size = float(info.trade_tick_size) or float(info.point)
-        tick_val = float(info.trade_tick_value)
-        if tick_size > 0 and tick_val > 0:
-            ticks = sl_dist / tick_size
-            raw_lot = risk_usd / (ticks * tick_val)
-        else:
-            raw_lot = float(info.volume_min)
-
-        step = float(info.volume_step) or 0.01
-        vol_min = float(info.volume_min) or 0.01
-        vol_max = float(info.volume_max) or 100.0
-        lot = round(round(raw_lot / step) * step, 2)
-        return max(vol_min, min(vol_max, lot))
+    @_synchronized
+    def calculate_lot(
+        self, sym: str, entry: float, sl: float, risk_perc: float
+    ) -> Optional[float]:
+        """Lot pastga yaxlitlanadi; minimal lot ham riskka sig'masa None."""
+        lot, why = self.calculate_lot_ex(sym, entry, sl, risk_perc)
+        if lot is None:
+            logger.warning(f"calculate_lot: {sym} savdo ochilmaydi: {why}")
+        return lot
 
     # ─── Savdo Ochish / Boshqarish ─────────────────────────────────────────────
     def _filling_mode(self, info) -> int:
@@ -287,9 +328,26 @@ class MT5Client:
             return mt5.ORDER_FILLING_FOK
         return mt5.ORDER_FILLING_RETURN
 
+    @_synchronized
     def open_trade(
-        self, sym: str, direction: str, lot: float, sl: float, tp: float, comment: str = "Titan V27.2"
+        self,
+        sym: str,
+        direction: str,
+        lot: Optional[float],
+        sl: float,
+        tp: float,
+        comment: str = "Titan V27.2",
+        risk_perc: Optional[float] = None,
     ) -> Dict:
+        """Savdo ochadi.
+
+        risk_perc berilsa, lot SHU hisobning joriy kapitalidan hisoblanadi.
+        Aks holda berilgan lot ishlatiladi, lekin shu hisob uchun xavfli bo'lsa
+        (mt5_max_risk_pct, standart 3%) savdo bloklanadi.
+        """
+        if lot is None and not risk_perc:
+            return {"ok": False, "error": "Lot ham, risk foizi ham berilmagan."}
+
         ok, msg = self.ensure_connected()
         if not ok:
             return {"ok": False, "error": msg}
@@ -318,8 +376,32 @@ class MT5Client:
         price = float(tick.ask if is_buy else tick.bid)
         digits = int(info.digits)
         step = float(info.volume_step) or 0.01
-        vol = round(round(float(lot) / step) * step, 2)
-        vol = max(float(info.volume_min), min(float(info.volume_max), vol))
+        vol_min = float(info.volume_min)
+        vol_max = float(info.volume_max)
+
+        # Hajm va risk shu HISOBNING o'z kapitaliga qarab tekshiriladi
+        acc = mt5.account_info()
+        equity = min(float(acc.balance), float(acc.equity)) if acc is not None else 0.0
+        t_size, t_val = self._tick_params(info)
+        sl_dist = abs(price - float(sl)) if sl else 0.0
+        cap_pct = float(self.db.get_setting("mt5_max_risk_pct", "3.0"))
+
+        if risk_perc:
+            vol, why = lot_sizing.lot_for_risk(
+                equity, float(risk_perc), sl_dist, t_size, t_val, vol_min, vol_max, step
+            )
+            if vol is None:
+                return {"ok": False, "error": f"Lot hisoblanmadi: {why}"}
+            cap_pct = max(cap_pct, float(risk_perc))
+        else:
+            vol = round(round(float(lot) / step) * step, 2)
+            vol = max(vol_min, min(vol_max, vol))
+
+        allowed, _usd, _pct, why = lot_sizing.risk_check(
+            vol, equity, sl_dist, t_size, t_val, cap_pct
+        )
+        if not allowed:
+            return {"ok": False, "error": f"Risk limiti: {why} Savdo bloklandi."}
 
         req = {
             "action": mt5.TRADE_ACTION_DEAL,
@@ -352,6 +434,7 @@ class MT5Client:
             "tp": req["tp"],
         }
 
+    @_synchronized
     def get_open_positions(self) -> List[Dict]:
         ok, _ = self.ensure_connected()
         if not ok:
@@ -374,6 +457,7 @@ class MT5Client:
             })
         return out
 
+    @_synchronized
     def close_position(self, ticket: int, volume: Optional[float] = None) -> Tuple[bool, str]:
         ok, msg = self.ensure_connected()
         if not ok:
@@ -412,6 +496,7 @@ class MT5Client:
             return False, f"Yopishda xato: {err}"
         return True, f"#{ticket} ({p.symbol}, {close_vol} Lot) yopildi."
 
+    @_synchronized
     def modify_sl_tp(self, ticket: int, sl: Optional[float] = None, tp: Optional[float] = None) -> Tuple[bool, str]:
         ok, msg = self.ensure_connected()
         if not ok:
@@ -439,6 +524,7 @@ class MT5Client:
             return False, f"SL/TP o'zgartirishda xato: {err}"
         return True, f"#{ticket} ({p.symbol}) SL → <code>{new_sl}</code> ga o'tkazildi."
 
+    @_synchronized
     def move_to_breakeven(self, ticket: int) -> Tuple[bool, str]:
         ok, msg = self.ensure_connected()
         if not ok:
@@ -449,6 +535,7 @@ class MT5Client:
         p = pos_list[0]
         return self.modify_sl_tp(ticket, sl=float(p.price_open))
 
+    @_synchronized
     def panic_close_all(self) -> Dict:
         ok, msg = self.ensure_connected()
         if not ok:
@@ -475,6 +562,7 @@ class MT5Client:
         return {"ok": True, "closed": closed, "cancelled": cancelled, "errors": errors}
 
     # ─── Auto-Breakeven & TP1 50% Partial Close ───────────────────────────────
+    @_synchronized
     def process_breakeven_and_partial(self) -> List[str]:
         events = []
         ok, _ = self.ensure_connected()
@@ -527,6 +615,7 @@ class MT5Client:
 
         return events
 
+    @_synchronized
     def get_positions_by_magic(self, magic: int) -> list:
         ok, _ = self.ensure_connected()
         if not ok:
@@ -546,6 +635,7 @@ class MT5Client:
                 })
         return res
 
+    @_synchronized
     def close_positions_by_magic(self, magic: int) -> tuple:
         if not self.ensure_connected():
             return False, "MT5 ulanmagan"
@@ -564,6 +654,7 @@ class MT5Client:
             return False, f"{closed} ta yopildi, xatolar: {'; '.join(errs[:2])}"
         return True, f"✅ Magic #{magic} bo'yicha {closed} ta bitim yopildi."
 
+    @_synchronized
     def get_deals_summary_by_magic(self, magic: int, days: int = 7) -> dict:
         if not self.ensure_connected():
             return {"connected": False, "trades": 0, "wins": 0, "profit": 0.0}
@@ -727,6 +818,7 @@ class MT5Client:
         self.db._execute_query("UPDATE mt5_accounts SET terminal_path = ? WHERE id = ?", (clean_p, int(acc_id)))
         return True, f"✅ Terminal yo'li yangilandi: <code>{clean_p or 'Standart (Avto)'}</code>"
 
+    @_synchronized
     def connect_account(self, acc_id: int, set_active: bool = True) -> Tuple[bool, str]:
         rec = self.get_account_record(acc_id)
         if not rec:
@@ -739,6 +831,7 @@ class MT5Client:
             terminal_path=rec.get("terminal_path", ""),
         )
 
+    @_synchronized
     def restore_active_account(self) -> None:
         active = self.get_active_account_record()
         if not active or not MT5_AVAILABLE:
@@ -757,6 +850,7 @@ class MT5Client:
         except Exception:
             pass
 
+    @_synchronized
     def get_account_analytics(self, acc_id: Optional[int] = None, days: int = 30, restore_active: bool = True) -> Dict:
         """Tanlangan hisob bo'yicha to'liq professional trader statistikasi, margin va ochiq bitimlarni qaytaradi."""
         rec = self.get_account_record(acc_id) if acc_id else self.get_active_account_record()
@@ -807,69 +901,42 @@ class MT5Client:
                 })
 
             from datetime import timedelta
+
             now_utc = datetime.now(timezone.utc)
             frm_utc = now_utc - timedelta(days=int(days))
             today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
             week_start = now_utc - timedelta(days=7)
 
             deals = mt5.history_deals_get(frm_utc, now_utc) or []
-            closed_pnls = []
-            today_pnl = 0.0
-            week_pnl = 0.0
 
-            for d in deals:
-                if getattr(d, "entry", 0) in (1, 2):  # OUT or INOUT
-                    p_val = float(getattr(d, "profit", 0.0)) + float(getattr(d, "commission", 0.0)) + float(getattr(d, "swap", 0.0))
-                    closed_pnls.append(p_val)
-                    d_time = datetime.fromtimestamp(int(getattr(d, "time", 0)), tz=timezone.utc)
-                    if d_time >= today_start:
-                        today_pnl += p_val
-                    if d_time >= week_start:
-                        week_pnl += p_val
+            # Bitimlar pozitsiya bo'yicha (qisman yopish = 1 bitim); depozit/yechish kirmaydi
+            open_ids = {p["ticket"] for p in positions}
+            st = mt5_stats.compute_stats(
+                mt5_stats.closed_trades(deals, open_position_ids=open_ids)
+            )
+            today_pnl = mt5_stats.realized_pnl(deals, since=today_start.timestamp())
+            week_pnl = mt5_stats.realized_pnl(deals, since=week_start.timestamp())
 
-            trades = len(closed_pnls)
-            wins_list = [x for x in closed_pnls if x > 0]
-            losses_list = [x for x in closed_pnls if x < 0]
-            wins = len(wins_list)
-            losses = len(losses_list)
-            win_rate = (wins / trades * 100.0) if trades else 0.0
-            gross_profit = sum(wins_list)
-            gross_loss = abs(sum(losses_list))
-            net_profit = sum(closed_pnls)
-            profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (99.99 if gross_profit > 0 else 0.0)
-            avg_win = (gross_profit / wins) if wins else 0.0
-            avg_loss = (gross_loss / losses) if losses else 0.0
-            rr_ratio = (avg_win / avg_loss) if avg_loss > 0 else 0.0
-            best_trade = max(closed_pnls) if closed_pnls else 0.0
-            worst_trade = min(closed_pnls) if closed_pnls else 0.0
+            trades, wins, losses = st["trades"], st["wins"], st["losses"]
+            win_rate = st["win_rate"]
+            gross_profit, gross_loss = st["gross_profit"], st["gross_loss"]
+            net_profit = st["net_profit"]
+            profit_factor = st["profit_factor"]
+            avg_win, avg_loss, rr_ratio = st["avg_win"], st["avg_loss"], st["rr_ratio"]
+            best_trade, worst_trade = st["best_trade"], st["worst_trade"]
+            max_win_streak = st["max_win_streak"]
+            max_loss_streak = st["max_loss_streak"]
 
-            max_win_streak = 0
-            max_loss_streak = 0
-            cur_w = 0
-            cur_l = 0
-            cum = 0.0
-            peak = 0.0
-            max_dd_usd = 0.0
-            for val in closed_pnls:
-                if val > 0:
-                    cur_w += 1
-                    cur_l = 0
-                    max_win_streak = max(max_win_streak, cur_w)
-                elif val < 0:
-                    cur_l += 1
-                    cur_w = 0
-                    max_loss_streak = max(max_loss_streak, cur_l)
-                cum += val
-                if cum > peak:
-                    peak = cum
-                dd = peak - cum
-                if dd > max_dd_usd:
-                    max_dd_usd = dd
-
-            base_eq = max(balance, equity, 1.0)
-            max_dd_pct = (max_dd_usd / base_eq * 100.0) if max_dd_usd > 0 else 0.0
-            daily_total = today_pnl + floating_pnl
-            daily_dd_pct = (daily_total / balance * 100.0) if balance > 0 else 0.0
+            # Max DD: balans egri chizig'i (cho'qqiga nisbatan %), suzuvchi zarar bilan
+            events = mt5_stats.balance_events(deals)
+            max_dd_usd, max_dd_pct = mt5_stats.max_drawdown(
+                events,
+                mt5_stats.window_start_balance(balance, events),
+                final_equity=equity,
+            )
+            daily_total, _base, daily_dd_pct = mt5_stats.daily_pnl_pct(
+                balance, today_pnl, floating_pnl
+            )
             daily_limit_pct = float(self.db.get_setting("mt5_daily_dd_pct", "3.0"))
 
             return {
@@ -922,6 +989,7 @@ class MT5Client:
             if restore_active:
                 self.restore_active_account()
 
+    @_synchronized
     def get_all_accounts_summary(self) -> Dict:
         """Barcha saqlangan hisoblar bo'yicha umumiy balans, equity, P&L va bitimlar sonini yig'adi."""
         accs = self.list_accounts()
@@ -963,22 +1031,118 @@ class MT5Client:
             "total_positions": tot_pos,
         }
 
+    @_synchronized
+    def duplicate_position_note(self, sym: str, direction: str) -> str:
+        """Ulangan hisobda bir juftlik + bir yo'nalishda ochiq pozitsiya limitiga
+        yetilgan bo'lsa, sababi (aks holda bo'sh qator).
+
+        Limit: mt5_max_pos_per_symbol (standart 1, 0 = cheklovsiz). Boshqa magic
+        (EA, qo'lda) pozitsiyalari ham hisoblanadi: ekspozitsiya shu hisobda yig'iladi.
+        """
+        try:
+            limit = int(float(self.db.get_setting("mt5_max_pos_per_symbol", "1")))
+        except (TypeError, ValueError):
+            limit = 1
+        if limit <= 0:
+            return ""
+        broker_sym = self.resolve_symbol(sym) or sym
+        side = "BUY" if direction.lower() == "buy" else "SELL"
+        same = [
+            p for p in self.get_open_positions()
+            if p["symbol"] == broker_sym and p["type"] == side
+        ]
+        if len(same) >= limit:
+            return (
+                f"{sym} {side} bo'yicha ochiq pozitsiya bor ({len(same)}/{limit}), "
+                f"takroriy kirish bloklandi."
+            )
+        return ""
+
+    @contextmanager
+    def account_session(self, acc_id: int) -> Iterator[Tuple[bool, str]]:
+        """Bitta hisobga vaqtincha o'tadi, ish tugagach faol hisobga qaytaradi.
+
+        Qulf butun blok davomida ushlanadi: boshqa oqimlar orada MT5 ga tegmaydi.
+        Foydalanish: ``with mt5.account_session(5) as (ok, msg): ...``
+        """
+        with self._lock:
+            try:
+                ok, msg = self.connect_account(acc_id, set_active=False)
+                yield ok, msg
+            finally:
+                self.restore_active_account()
+
+    def _open_checked(
+        self, symbol, direction, lot, sl, tp, comment, risk_perc, check_duplicates
+    ) -> Dict:
+        """Ulangan hisobda (ixtiyoriy takroriy tekshiruvdan so'ng) savdo ochadi."""
+        if check_duplicates:
+            note = self.duplicate_position_note(symbol, direction)
+            if note:
+                return {"ok": False, "error": note}
+        return self.open_trade(
+            symbol, direction, lot, sl, tp, comment=comment, risk_perc=risk_perc
+        )
+
+    @_synchronized
     def open_trade_all_accounts(
-        self, symbol: str, direction: str, lot: Optional[float], sl: float, tp: float, comment: str = "Titan Multi"
+        self,
+        symbol: str,
+        direction: str,
+        lot: Optional[float],
+        sl: float,
+        tp: float,
+        comment: str = "Titan Multi",
+        risk_perc: Optional[float] = None,
+        check_duplicates: bool = False,
     ) -> List[Dict]:
-        """Auto-Copy yoqilgan barcha hisoblarda bir vaqtda savdo ochadi."""
+        """Auto-Copy yoqilgan barcha hisoblarda savdo ochadi (hisoblar KETMA-KET).
+
+        risk_perc berilsa, HAR hisobga o'z kapitaliga mos lot hisoblanadi.
+        Faqat lot berilsa, u hamma hisobga bir xil beriladi va kichik hisobda
+        risk himoyasi (mt5_max_risk_pct) uni bloklashi mumkin.
+        check_duplicates=True bo'lsa, takroriy kirish (mt5_max_pos_per_symbol)
+        HAR hisobning o'z pozitsiyalari bo'yicha tekshiriladi.
+
+        Natija: har hisob uchun lug'at (login, server, account_id, is_active, ok, ...).
+        Bitta hisobdagi xato qolganlarini to'xtatmaydi; oxirida faol hisobga qaytiladi.
+        """
         accs = [a for a in self.list_accounts() if a.get("auto_copy")]
         if not accs:
-            res = self.open_trade(symbol, direction, lot, sl, tp, comment=comment)
-            return [{"login": self.db.get_setting("mt5_login", ""), "server": self.db.get_setting("mt5_server", ""), **res}]
+            res = self._open_checked(
+                symbol, direction, lot, sl, tp, comment, risk_perc, check_duplicates
+            )
+            return [{
+                "login": self.db.get_setting("mt5_login", ""),
+                "server": self.db.get_setting("mt5_server", ""),
+                "is_active": True,
+                **res,
+            }]
 
         results = []
-        for rec in accs:
-            ok, msg = self.connect_account(rec["id"], set_active=False)
-            if not ok:
-                results.append({"login": rec["login"], "server": rec["server"], "ok": False, "error": msg})
-                continue
-            res = self.open_trade(symbol, direction, lot, sl, tp, comment=comment)
-            results.append({"login": rec["login"], "server": rec["server"], **res})
-        self.restore_active_account()
+        try:
+            for rec in accs:
+                entry = {
+                    "login": rec["login"],
+                    "server": rec["server"],
+                    "account_id": rec["id"],
+                    "is_active": bool(rec["is_active"]),
+                }
+                try:
+                    ok, msg = self.connect_account(rec["id"], set_active=False)
+                    if not ok:
+                        res = {"ok": False, "error": msg}
+                    else:
+                        res = self._open_checked(
+                            symbol, direction, lot, sl, tp, comment,
+                            risk_perc, check_duplicates,
+                        )
+                except Exception as e:  # bitta hisob xatosi qolganlarini to'xtatmasin
+                    logger.exception(
+                        "open_trade_all_accounts: %s hisobda xato", rec["login"]
+                    )
+                    res = {"ok": False, "error": f"Kutilmagan xato: {e}"}
+                results.append({**entry, **res})
+        finally:
+            self.restore_active_account()
         return results

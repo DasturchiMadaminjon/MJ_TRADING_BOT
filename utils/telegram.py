@@ -729,24 +729,36 @@ class TelegramNotifier:
                     await self.send("⚠️ Signal ma'lumotlari eskirgan. Yangi signal kuting.", cid=uid)
                     return off
                 target_tp = sig_data.get("tp2") or sig_data.get("tp1")
+                # risk_pct bor bo'lsa, HAR hisobga o'z kapitaliga mos lot hisoblanadi.
+                # "fixed_lot" (masalan Test Signal 0.01) bo'lsa, berilgan lot ishlatiladi,
+                # lekin risk himoyasi (mt5_max_risk_pct) baribir tekshiradi.
+                risk_pct = None if sig_data.get("fixed_lot") else sig_data.get("risk_pct")
                 results = self.mt5.open_trade_all_accounts(
                     sig_data["symbol"], sig_data["direction"],
-                    sig_data["lot"], sig_data["sl"], target_tp, comment="Titan 1-Click"
+                    None if risk_pct else sig_data["lot"], sig_data["sl"], target_tp,
+                    comment="Titan 1-Click", risk_perc=risk_pct
                 )
                 ok_lines = []
                 err_lines = []
+                untracked = False
                 for res in results:
                     if res.get("ok"):
-                        self.db.add_mt5_trade(
-                            res["ticket"], sig_data["symbol"], sig_data["direction"],
-                            res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
-                        )
+                        # Monitor (Auto-BU/Partial) faqat faol hisobni ko'radi
+                        if res.get("is_active", True):
+                            self.db.add_mt5_trade(
+                                res["ticket"], sig_data["symbol"], sig_data["direction"],
+                                res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
+                            )
+                        else:
+                            untracked = True
                         ok_lines.append(
                             f"✅ Hisob <code>{res.get('login')}</code>: 🎫 <code>#{res['ticket']}</code> | {res['volume']} Lot @ <code>{res['price']}</code>"
                         )
                     else:
                         err_lines.append(f"❌ Hisob <code>{res.get('login')}</code>: {res.get('error', 'Xato')}")
                 summary_msg = f"🚀 <b>MT5 Savdo Natijasi ({sig_data['symbol']} {sig_data['direction'].upper()}):</b>\n" + "\n".join(ok_lines + err_lines)
+                if untracked:
+                    summary_msg += "\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi."
                 await self.send(summary_msg, cid=uid)
                 return off
 
@@ -918,9 +930,8 @@ class TelegramNotifier:
             elif d.startswith("mt5_acc_bu:") and is_admin:
                 _, acc_s, tkt_s = d.split(":")
                 acc_id, ticket = int(acc_s), int(tkt_s)
-                self.mt5.connect_account(acc_id, set_active=False)
-                ok, msg = self.mt5.move_to_breakeven(ticket)
-                self.mt5.restore_active_account()
+                with self.mt5.account_session(acc_id) as (conn_ok, conn_msg):
+                    ok, msg = self.mt5.move_to_breakeven(ticket) if conn_ok else (False, conn_msg)
                 await self.send(msg, cid=uid)
                 await self._send_account_positions(uid, acc_id)
                 return off
@@ -928,9 +939,8 @@ class TelegramNotifier:
             elif d.startswith("mt5_acc_close:") and is_admin:
                 _, acc_s, tkt_s = d.split(":")
                 acc_id, ticket = int(acc_s), int(tkt_s)
-                self.mt5.connect_account(acc_id, set_active=False)
-                ok, msg = self.mt5.close_position(ticket)
-                self.mt5.restore_active_account()
+                with self.mt5.account_session(acc_id) as (conn_ok, conn_msg):
+                    ok, msg = self.mt5.close_position(ticket) if conn_ok else (False, conn_msg)
                 await self.send(msg, cid=uid)
                 await self._send_account_positions(uid, acc_id)
                 return off
@@ -2135,7 +2145,7 @@ class TelegramNotifier:
                 self.pending_trade_signals["test"] = {
                     "symbol": "EUR/USD", "direction": "buy",
                     "entry": 1.0500, "sl": 1.0480, "tp1": 1.0520, "tp2": 1.0560,
-                    "lot": 0.01, "risk_pct": 2.0
+                    "lot": 0.01, "risk_pct": 2.0, "fixed_lot": True
                 }
                 msg  = f"🚀 <b>YANGI SIGNAL: EUR/USD (TEST)</b>\n"
                 msg += f"━━━━━━━━━━━━━━━━━━━━\n"

@@ -58,6 +58,35 @@ class TradeManager:
             return effective
         return base_risk
 
+    # ─── Avto-savdo natijasi (hisob bo'yicha) ─────────────────────────────────
+    def _handle_auto_results(self, results, sym, sig, target_tp) -> str:
+        """Hisob bo'yicha natijalarni xabarga aylantiradi.
+
+        Faqat FAOL hisob bitimlari Auto-BU/Partial kuzatuviga yoziladi: monitor
+        faqat ulangan (faol) hisobning pozitsiyalarini ko'radi.
+        """
+        multi = len(results) > 1
+        lines, untracked = [], False
+        for res in results:
+            tag = f" (hisob {res.get('login')})" if multi else ""
+            if res.get("ok"):
+                if res.get("is_active", True):
+                    self.db.add_mt5_trade(
+                        res["ticket"], sym, sig.direction,
+                        res["price"], sig.sl, sig.tp1, target_tp, res["volume"]
+                    )
+                else:
+                    untracked = True
+                lines.append(
+                    f"\n🤖 <b>AVTO-SAVDO OCHILDI{tag}:</b> #{res['ticket']} "
+                    f"({res['volume']} Lot @ <code>{res['price']}</code>)"
+                )
+            else:
+                lines.append(f"\n⚠️ <b>Avto-savdo ochilmadi{tag}:</b> {res.get('error')}")
+        if untracked:
+            lines.append("\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi.")
+        return "".join(lines)
+
     # ─── Asosiy Signal Yuborish ────────────────────────────────────────────────
     async def process_and_send_signal(self, sym, sig, state, ai_reason=None, chart_buf=None):
         if not sig:
@@ -98,11 +127,17 @@ class TradeManager:
 
         # Real MT5 lot hisoblash (agar ulangan bo'lsa)
         mt5_lot = self.mt5.calculate_lot(sym, sig.entry, sig.sl, risk_pct) if mt5_connected else None
+        lot_note = ""
+        if mt5_connected and mt5_lot is None:
+            # Minimal lot ham riskka sig'masa: lot None, savdo ochilmaydi (sababi bilan)
+            lot_note = self.mt5.calculate_lot_ex(sym, sig.entry, sig.sl, risk_pct)[1]
         pos_line = format_position_line(
             balance, risk_pct, sig.entry, sig.sl, sig.tp1, sig.tp2, sym
         )
         if mt5_lot is not None:
             pos_line += f"\n   ├ MT5 Real Lot: <b>{mt5_lot} Lot</b> ({bal_tag})"
+        elif lot_note:
+            pos_line += f"\n   ├ ⛔ <b>MT5 da savdo ochilmaydi:</b> {lot_note} ({bal_tag})"
 
         # 1-bosishda savdo ochish uchun signal parametrlarini saqlaymiz
         if not hasattr(self.notifier, "pending_trade_signals"):
@@ -125,20 +160,14 @@ class TradeManager:
             min_q = float(self.db.get_setting("mt5_auto_quality", default_q))
             if float(sig.quality) >= min_q:
                 target_tp = float(sig.tp2 or sig.tp1)
-                trade_res = self.mt5.open_trade(
-                    sym, sig.direction, mt5_lot or 0.01, sig.sl, target_tp, comment="Titan Auto"
+                # Har hisobga o'z kapitalidan lot; minimal lot riskka sig'masa o'sha
+                # hisobda savdo ochilmaydi (0.01 ga "zaxira" tushish yo'q). Takroriy
+                # kirish ham har hisobning o'z pozitsiyalari bo'yicha tekshiriladi.
+                results = self.mt5.open_trade_all_accounts(
+                    sym, sig.direction, None, sig.sl, target_tp,
+                    comment="Titan Auto", risk_perc=risk_pct, check_duplicates=True
                 )
-                if trade_res.get("ok"):
-                    self.db.add_mt5_trade(
-                        trade_res["ticket"], sym, sig.direction,
-                        trade_res["price"], sig.sl, sig.tp1, target_tp, trade_res["volume"]
-                    )
-                    auto_note = (
-                        f"\n🤖 <b>AVTO-SAVDO OCHILDI:</b> #{trade_res['ticket']} "
-                        f"({trade_res['volume']} Lot @ <code>{trade_res['price']}</code>)"
-                    )
-                else:
-                    auto_note = f"\n⚠️ <b>Avto-savdo ochilmadi:</b> {trade_res.get('error')}"
+                auto_note = self._handle_auto_results(results, sym, sig, target_tp)
 
         uzt = datetime.now(timezone.utc) + timedelta(hours=5)
         terminal_time = sig.timestamp.strftime('%H:%M') if hasattr(sig.timestamp, 'strftime') else str(sig.timestamp)
