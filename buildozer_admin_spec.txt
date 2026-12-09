@@ -10,12 +10,14 @@ requirements = python3,kivy==2.3.0,requests,urllib3,certifi,charset-normalizer,i
 icon.filename = mj_logo_512.png
 orientation = portrait
 fullscreen = 0
+
 android.permissions = INTERNET
 android.api = 33
 android.minapi = 24
-android.build_tools = 34.0.0
-android.archs = arm64-v8a, armeabi-v7a
+android.ndk = 25b
+android.archs = arm64-v8a,armeabi-v7a
 android.accept_sdk_license = True
+p4a.branch = master
 
 [buildozer]
 log_level = 2
