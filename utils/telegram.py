@@ -566,6 +566,67 @@ class TelegramNotifier:
         if ikb_inline:
             await self.send("🎛 <b>Robot boshqaruvi:</b>", cid=uid, kb=ikb_inline)
 
+    def _get_sub_plans(self) -> dict:
+        return {
+            "1m":   {"name": "1 Oy",   "days": 30,  "price": self.db.get_setting("price_1m", "150 000 so'm")},
+            "3m":   {"name": "3 Oy",   "days": 90,  "price": self.db.get_setting("price_3m", "400 000 so'm")},
+            "1y":   {"name": "1 Yil",  "days": 365, "price": self.db.get_setting("price_1y", "1 200 000 so'm")},
+            "life": {"name": "Umrbod", "days": 0,   "price": self.db.get_setting("price_lifetime", "2 500 000 so'm")},
+        }
+
+    def _sub_contact_row(self) -> list:
+        admin_uname = self.db.get_setting("admin_link", "@Madaminjon01").lstrip("@").strip() or "Madaminjon01"
+        return [
+            {'text': f"💬 Admin (@{admin_uname})", 'url': f"https://t.me/{admin_uname}"},
+            {'text': "✉️ Emailga Yozish", 'callback_data': "sub_contact_email"},
+        ]
+
+    async def _send_subscription_menu(self, uid: str):
+        plans = self._get_sub_plans()
+        card = self.db.get_setting("sub_card_number", "Admin bilan bog'laning")
+        owner = self.db.get_setting("sub_card_owner", "")
+        admin_uname = self.db.get_setting("admin_link", "@Madaminjon01").lstrip("@").strip() or "Madaminjon01"
+        admin_email = self.db.get_setting("admin_email", "Madaminjonjorayev09@gmail.com")
+        card_line = f"💳 Karta: <code>{card}</code>" + (f" ({owner})" if owner else "")
+        text = (
+            "💎 <b>MJ TRADING BOT — OBUNA TARIFLARI</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Botdan to'liq foydalanish va signallarni olish uchun obuna tarifini tanlang:\n\n"
+            f"• <b>1 Oy</b> — {plans['1m']['price']}\n"
+            f"• <b>3 Oy</b> — {plans['3m']['price']}\n"
+            f"• <b>1 Yil</b> — {plans['1y']['price']}\n"
+            f"• <b>Umrbod</b> — {plans['life']['price']}\n\n"
+            f"{card_line}\n\n"
+            "<i>Tarifni tanlab to'lov chekini (skrinshot) yuboring. "
+            f"Agar botdan javob kelmasa, @{admin_uname} yoki {admin_email} ga murojaat qiling.</i>"
+        )
+        ikb = {'inline_keyboard': [
+            [{'text': f"1 Oy ({plans['1m']['price']})", 'callback_data': "sub_plan:1m"},
+             {'text': f"3 Oy ({plans['3m']['price']})", 'callback_data': "sub_plan:3m"}],
+            [{'text': f"1 Yil ({plans['1y']['price']})", 'callback_data': "sub_plan:1y"},
+             {'text': f"Umrbod ({plans['life']['price']})", 'callback_data': "sub_plan:life"}],
+            [{'text': "📸 Chek Yuborish", 'callback_data': "sub_send_receipt"}],
+            self._sub_contact_row(),
+        ]}
+        await self.send(text, cid=uid, kb=json.dumps(ikb))
+
+    async def _send_photo_by_id(self, cid: str, file_id: str, caption: str, kb: str = None):
+        sess = await self.get_session()
+        payload = {
+            "chat_id": str(cid),
+            "photo": file_id,
+            "caption": caption[:1024],
+            "parse_mode": "HTML",
+        }
+        if kb:
+            payload["reply_markup"] = kb
+        try:
+            async with sess.post(f"{self.base}/sendPhoto", proxy=self.proxy, json=payload, timeout=15) as r:
+                if r.status != 200:
+                    await self.send(caption, cid=cid, kb=kb)
+        except Exception:
+            await self.send(caption, cid=cid, kb=kb)
+
     async def handle_update(self, u, bs, cfg_full, sess, off_file):
         off = u['update_id']
         m = u.get('message', {})
@@ -600,19 +661,27 @@ class TelegramNotifier:
             )
             if not is_admin:
                 user_status = self.db.get_user_status(uid)
-                is_denied = (user_status == 'BLOCKED') or (
-                    access_mode == 'RESTRICTED' and user_status != 'ACTIVE'
-                )
-                if is_denied:
+                if user_status == 'BLOCKED':
                     admin_link = self.db.get_setting("admin_link", "@Madaminjon01")
+                    admin_email = self.db.get_setting("admin_email", "Madaminjonjorayev09@gmail.com")
                     extra_text = self.db.get_setting("blocked_message_extra", "")
                     deny_msg = (
-                        "⚠️ <b>Kechirasiz, sizda ushbu botdan foydalanish huquqi yo'q.</b>\n\n"
-                        f"Tizimdan foydalanish va ruxsat olish uchun iltimos admin bilan bog'laning: {admin_link}"
+                        "⛔ <b>Sizning hisobingiz bloklangan.</b>\n\n"
+                        f"Murojaat uchun: {admin_link} | <code>{admin_email}</code>"
                     )
                     if extra_text:
                         deny_msg += f"\n\n{extra_text}"
-                    await self.send(deny_msg, cid=uid)
+                    await self.send(deny_msg, cid=uid, kb=json.dumps({'inline_keyboard': [self._sub_contact_row()]}))
+                    return off
+
+                has_sub = self.db.has_active_subscription(uid) if access_mode == 'RESTRICTED' else True
+                cb_data_tmp = cb.get('data', '') if cb else ''
+                is_sub_flow = (
+                    cb_data_tmp.startswith("sub_")
+                    or current_state == "wait_sub_receipt"
+                )
+                if access_mode == 'RESTRICTED' and not has_sub and not is_sub_flow:
+                    await self._send_subscription_menu(uid)
                     return off
 
         # Text to Callback Adapter (Sozlamalar menyusi uchun)
@@ -720,6 +789,106 @@ class TelegramNotifier:
             d = cb['data']
             try: await sess.post(f"{self.base}/answerCallbackQuery", proxy=self.proxy, json={'callback_query_id': cb['id']}, timeout=5)
             except: pass
+
+            # ── OBUNA TARIFLARI VA ADMIN TASDIQLASH ──
+            if d.startswith("sub_plan:"):
+                code = d.replace("sub_plan:", "")
+                plans = self._get_sub_plans()
+                pl = plans.get(code)
+                if not pl:
+                    await self.send("❌ Tarif topilmadi.", cid=uid)
+                    return off
+                self.temp_data[uid] = {"sub_plan_code": code}
+                self.user_states[uid] = "wait_sub_receipt"
+                card = self.db.get_setting("sub_card_number", "Admin bilan bog'laning")
+                owner = self.db.get_setting("sub_card_owner", "")
+                card_line = f"💳 Karta: <code>{card}</code>" + (f" ({owner})" if owner else "")
+                kb_sub = {'inline_keyboard': [
+                    [{'text': "🔙 Tariflarga Qaytish", 'callback_data': "sub_menu"}],
+                    self._sub_contact_row(),
+                ]}
+                await self.send(
+                    f"✅ Tanlangan tarif: <b>{pl['name']}</b> — <b>{pl['price']}</b>\n"
+                    f"{card_line}\n\n"
+                    f"📸 To'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> shu chatga yuboring.\n"
+                    f"<i>(Bekor qilish uchun /cancel yozing)</i>",
+                    cid=uid, kb=json.dumps(kb_sub)
+                )
+                return off
+
+            elif d == "sub_menu":
+                self.user_states.pop(uid, None)
+                await self._send_subscription_menu(uid)
+                return off
+
+            elif d == "sub_send_receipt":
+                if not self.temp_data.get(uid, {}).get("sub_plan_code"):
+                    self.temp_data[uid] = {"sub_plan_code": "1m"}
+                self.user_states[uid] = "wait_sub_receipt"
+                await self.send(
+                    "📸 To'lov chekining <b>skrinshotini</b> shu chatga yuboring.\n"
+                    "<i>(Tarifni o'zgartirish uchun /start bosing)</i>",
+                    cid=uid, kb=json.dumps({'inline_keyboard': [self._sub_contact_row()]})
+                )
+                return off
+
+            elif d == "sub_contact_email":
+                admin_uname = self.db.get_setting("admin_link", "@Madaminjon01").lstrip("@").strip() or "Madaminjon01"
+                admin_email = self.db.get_setting("admin_email", "Madaminjonjorayev09@gmail.com")
+                await self.send(
+                    f"📩 <b>Admin bilan bog'lanish:</b>\n\n"
+                    f"• Telegram: @{admin_uname}\n"
+                    f"• Email: <code>{admin_email}</code>\n\n"
+                    f"<i>To'lov cheki yoki savolingizni shu manzillarga yuborishingiz mumkin.</i>",
+                    cid=uid
+                )
+                return off
+
+            elif d.startswith("sub_ok:") and is_admin:
+                pay_id = int(d.replace("sub_ok:", ""))
+                pay = self.db.get_sub_payment(pay_id)
+                if not pay:
+                    await self.send("❌ To'lov topilmadi.", cid=uid)
+                    return off
+                if pay["status"] != "PENDING":
+                    await self.send(f"ℹ️ To'lov #{pay_id} allaqachon ko'rib chiqilgan ({pay['status']}).", cid=uid)
+                    return off
+                exp_str = self.db.activate_subscription(pay["user_id"], pay["plan_name"], pay["plan_days"])
+                self.db.update_sub_payment_status(pay_id, "APPROVED")
+                await self.send(
+                    f"✅ <b>To'lov #{pay_id} tasdiqlandi!</b>\n"
+                    f"👤 Mijoz ID: <code>{pay['user_id']}</code> | Tarif: <b>{pay['plan_name']}</b>\n"
+                    f"📅 Muddati: <b>{exp_str}</b>",
+                    cid=uid
+                )
+                client_kb = json.dumps(ADMIN_KB if pay["user_id"] in self.admins else USER_KB)
+                await self.send(
+                    f"🎉 <b>Obunangiz faollashtirildi!</b>\n\n"
+                    f"📦 Tarif: <b>{pay['plan_name']}</b>\n"
+                    f"📅 Amal qilish muddati: <b>{exp_str}</b>\n\n"
+                    f"Botdan to'liq foydalanishingiz mumkin!",
+                    cid=pay["user_id"], kb=client_kb
+                )
+                return off
+
+            elif d.startswith("sub_no:") and is_admin:
+                pay_id = int(d.replace("sub_no:", ""))
+                pay = self.db.get_sub_payment(pay_id)
+                if not pay:
+                    await self.send("❌ To'lov topilmadi.", cid=uid)
+                    return off
+                if pay["status"] != "PENDING":
+                    await self.send(f"ℹ️ To'lov #{pay_id} allaqachon ko'rib chiqilgan ({pay['status']}).", cid=uid)
+                    return off
+                self.db.update_sub_payment_status(pay_id, "REJECTED")
+                await self.send(f"❌ To'lov #{pay_id} (<code>{pay['user_id']}</code>) rad etildi.", cid=uid)
+                await self.send(
+                    "❌ <b>To'lovingiz rad etildi.</b>\n"
+                    "Chek noto'g'ri yoki tushunarsiz bo'lishi mumkin. Qayta urinib ko'ring yoki admin bilan bog'laning.",
+                    cid=pay["user_id"],
+                    kb=json.dumps({'inline_keyboard': [self._sub_contact_row()]})
+                )
+                return off
 
             # ── MT5 1-bosishda Savdo Ochish, BU, Yopish ──
             if d.startswith("mt5_open:") and is_admin:
@@ -1464,6 +1633,55 @@ class TelegramNotifier:
                 self.user_states.pop(uid, None)
                 self.temp_data.pop(uid, None)
                 await self.send("🚫 Bekor qilindi.", cid=uid)
+                return off
+
+            if current_state == "wait_sub_receipt":
+                if t and t.strip().lower() in ("/cancel", "bekor"):
+                    self.user_states.pop(uid, None)
+                    self.temp_data.pop(uid, None)
+                    await self._send_subscription_menu(uid)
+                    return off
+                photo_fid = m['photo'][-1]['file_id'] if m.get('photo') else None
+                if not photo_fid and m.get('document'):
+                    mime = (m['document'].get('mime_type') or '').lower()
+                    if mime.startswith('image/'):
+                        photo_fid = m['document']['file_id']
+                if not photo_fid:
+                    await self.send(
+                        "⚠️ Iltimos, to'lov chekining <b>rasmini (skrinshot)</b> yuboring.\n"
+                        "<i>(Bekor qilish uchun /cancel yozing)</i>",
+                        cid=uid, kb=json.dumps({'inline_keyboard': [self._sub_contact_row()]})
+                    )
+                    return off
+                code = self.temp_data.get(uid, {}).get("sub_plan_code", "1m")
+                pl = self._get_sub_plans().get(code, self._get_sub_plans()["1m"])
+                u_from = m.get('from', {})
+                uname = u_from.get('username', '')
+                fname = u_from.get('first_name', '') or "Mijoz"
+                pay_id = self.db.create_sub_payment(
+                    uid, uname, fname, code, pl["name"], pl["days"], pl["price"], photo_fid
+                )
+                self.user_states.pop(uid, None)
+                self.temp_data.pop(uid, None)
+                await self.send(
+                    f"⏳ <b>Chekingiz (#{pay_id}) adminga yuborildi!</b>\n"
+                    f"Tarif: <b>{pl['name']}</b> ({pl['price']})\n\n"
+                    f"Tasdiqlanishini kuting. Agar javob kelmasa, quyidagi tugmalar orqali adminga murojaat qiling:",
+                    cid=uid, kb=json.dumps({'inline_keyboard': [self._sub_contact_row()]})
+                )
+                adm_caption = (
+                    f"💳 <b>YANGI OBUNA TO'LOVI #{pay_id}</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"👤 Mijoz: <b>{fname}</b>" + (f" (@{uname})" if uname else "") + "\n"
+                    f"🆔 ID: <code>{uid}</code>\n"
+                    f"📦 Tarif: <b>{pl['name']}</b> ({pl['price']})"
+                )
+                adm_kb = json.dumps({'inline_keyboard': [[
+                    {'text': "✅ Tasdiqlash", 'callback_data': f"sub_ok:{pay_id}"},
+                    {'text': "❌ Rad etish", 'callback_data': f"sub_no:{pay_id}"},
+                ]]})
+                for adm_id in self.admins:
+                    await self._send_photo_by_id(adm_id, photo_fid, adm_caption, kb=adm_kb)
                 return off
 
             if current_state == "wait_robot_file" and is_admin:

@@ -450,14 +450,7 @@ class GeminiBot:
             try:
                 upcoming_news = await self.news.check_upcoming_news()
                 for news in upcoming_news:
-                    news_msg = (
-                        f"🚨 <b>MUHIM IQTISODIY YANGILIK!</b>\n\n"
-                        f"🌍 Davlat: {news.get('country')}\n"
-                        f"📢 Hodisa: {news.get('event')}\n"
-                        f"⚠️ Daraja: High Impact\n"
-                        f"⏰ Vaqt: {news.get('date')}\n\n"
-                        f"ℹ️ <i>Eslatma: Kuchli yangiliklar vaqtida savdodan ehtiyot bo'ling!</i>"
-                    )
+                    news_msg = self.news.format_news_alert(news)
                     await self.telegram.send(news_msg)
             except Exception as e:
                 print(f"DEBUG: News check error: {e}")
@@ -608,15 +601,7 @@ class GeminiBot:
             try:
                 upcoming = await self.news_watcher.check_upcoming_news()
                 for item in upcoming:
-                    msg = (
-                        f"🚨 <b>MUHIM YANGILIK! (HIGH IMPACT)</b>\n"
-                        f"━━━━━━━━━━━━━━━━━━━━\n"
-                        f"🌍 Davlat: {item.get('country')}\n"
-                        f"📰 Voqea: {item.get('event')}\n"
-                        f"⏰ Vaqt: {item.get('date')}\n"
-                        f"━━━━━━━━━━━━━━━━━━━━\n"
-                        f"⚠️ Diqqat: Bu vaqtda bozorda volatillik oshishi mumkin!"
-                    )
+                    msg = self.news_watcher.format_news_alert(item)
                     await self.telegram.send(msg)
                     print(f"[NEWS] {item.get('event')} yuborildi.")
             except Exception as e:

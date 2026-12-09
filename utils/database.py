@@ -108,8 +108,36 @@ class DatabaseManager:
                     last_name  TEXT,
                     status    TEXT DEFAULT 'PENDING',
                     role      TEXT DEFAULT 'USER',
+                    plan_name TEXT DEFAULT '',
+                    expires_at TEXT DEFAULT '',
                     joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                     last_active DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            for col_name, col_type in [
+                ('plan_name',  "TEXT DEFAULT ''"),
+                ('expires_at', "TEXT DEFAULT ''"),
+            ]:
+                try:
+                    cursor.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_type}")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column name" not in str(e).lower():
+                        logger.warning(f"Users migratsiya ({col_name}): {e}")
+
+            # ── Obuna To'lovlari (Subscription Payments) ──────────────────
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS subscription_payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    username TEXT DEFAULT '',
+                    first_name TEXT DEFAULT '',
+                    plan_code TEXT NOT NULL,
+                    plan_name TEXT NOT NULL,
+                    plan_days INTEGER NOT NULL,
+                    price TEXT DEFAULT '',
+                    photo_file_id TEXT DEFAULT '',
+                    status TEXT DEFAULT 'PENDING',
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
 
@@ -391,3 +419,89 @@ class DatabaseManager:
         self._execute_query("DELETE FROM signals")
         self._execute_query("DELETE FROM history")
         return True
+
+    # ── Obuna va To'lov Boshqaruvi ─────────────────────────────────────────────
+    def has_active_subscription(self, user_id: str) -> bool:
+        rows = self._execute_query(
+            "SELECT status, expires_at FROM users WHERE user_id = ?",
+            (str(user_id),), is_fetch=True
+        )
+        if not rows or not rows[0]:
+            return False
+        status, expires_at = rows[0][0], (rows[0][1] or "").strip()
+        if status != "ACTIVE":
+            return False
+        if not expires_at or expires_at == "LIFETIME":
+            return True
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if today > expires_at:
+            self._execute_query(
+                "UPDATE users SET status = 'PENDING' WHERE user_id = ?",
+                (str(user_id),)
+            )
+            return False
+        return True
+
+    def activate_subscription(self, user_id: str, plan_name: str, plan_days: int) -> str:
+        uid = str(user_id)
+        if int(plan_days) <= 0:
+            exp_str = "LIFETIME"
+        else:
+            base_dt = datetime.now(timezone.utc)
+            rows = self._execute_query(
+                "SELECT expires_at FROM users WHERE user_id = ?",
+                (uid,), is_fetch=True
+            )
+            if rows and rows[0] and rows[0][0] and rows[0][0] != "LIFETIME":
+                try:
+                    cur_exp = datetime.strptime(rows[0][0], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                    if cur_exp > base_dt:
+                        base_dt = cur_exp
+                except ValueError:
+                    pass
+            exp_str = (base_dt + timedelta(days=int(plan_days))).strftime("%Y-%m-%d")
+        self._execute_query(
+            "UPDATE users SET status = 'ACTIVE', plan_name = ?, expires_at = ? WHERE user_id = ?",
+            (plan_name, exp_str, uid)
+        )
+        return exp_str
+
+    def create_sub_payment(
+        self, user_id: str, username: str, first_name: str,
+        plan_code: str, plan_name: str, plan_days: int, price: str, photo_file_id: str
+    ) -> int:
+        conn = self._get_conn()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                '''INSERT INTO subscription_payments
+                   (user_id, username, first_name, plan_code, plan_name, plan_days, price, photo_file_id, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')''',
+                (str(user_id), username or "", first_name or "", plan_code, plan_name, int(plan_days), price, photo_file_id)
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+        finally:
+            conn.close()
+
+    def get_sub_payment(self, pay_id: int):
+        rows = self._execute_query(
+            "SELECT id, user_id, username, first_name, plan_code, plan_name, plan_days, price, photo_file_id, status "
+            "FROM subscription_payments WHERE id = ?",
+            (int(pay_id),), is_fetch=True
+        )
+        if not rows:
+            return None
+        r = rows[0]
+        return {
+            "id": int(r[0]), "user_id": str(r[1]), "username": r[2] or "",
+            "first_name": r[3] or "", "plan_code": r[4], "plan_name": r[5],
+            "plan_days": int(r[6]), "price": r[7] or "", "photo_file_id": r[8] or "",
+            "status": r[9] or "PENDING",
+        }
+
+    def update_sub_payment_status(self, pay_id: int, status: str) -> None:
+        self._execute_query(
+            "UPDATE subscription_payments SET status = ? WHERE id = ?",
+            (status, int(pay_id))
+        )
