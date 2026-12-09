@@ -1,0 +1,874 @@
+diff -ru --strip-trailing-cr -x __pycache__ -x '*.pyc' -x '*.md' -x .pytest_cache work_v2/core/manager.py work/core/manager.py
+--- work_v2/core/manager.py	2026-12-09 16:09:29.697985051 +0500
++++ work/core/manager.py	2026-12-09 16:11:27.578056737 +0500
+@@ -58,31 +58,34 @@
+             return effective
+         return base_risk
+ 
+-    # ─── Takroriy pozitsiya himoyasi ──────────────────────────────────────────
+-    def _duplicate_position_note(self, sym: str, direction: str) -> str:
+-        """Bir juftlik + bir yo'nalishda ochiq pozitsiya limitiga yetilgan bo'lsa, sababi.
++    # ─── Avto-savdo natijasi (hisob bo'yicha) ─────────────────────────────────
++    def _handle_auto_results(self, results, sym, sig, target_tp) -> str:
++        """Hisob bo'yicha natijalarni xabarga aylantiradi.
+ 
+-        Limit: mt5_max_pos_per_symbol (standart 1, 0 = cheklovsiz). Boshqa
+-        magic (EA, qo'lda) pozitsiyalari ham hisoblanadi: ekspozitsiya shu hisobda yig'iladi.
++        Faqat FAOL hisob bitimlari Auto-BU/Partial kuzatuviga yoziladi: monitor
++        faqat ulangan (faol) hisobning pozitsiyalarini ko'radi.
+         """
+-        try:
+-            limit = int(float(self.db.get_setting("mt5_max_pos_per_symbol", "1")))
+-        except (TypeError, ValueError):
+-            limit = 1
+-        if limit <= 0:
+-            return ""
+-        broker_sym = self.mt5.resolve_symbol(sym) or sym
+-        side = "BUY" if direction.lower() == "buy" else "SELL"
+-        same = [
+-            p for p in self.mt5.get_open_positions()
+-            if p["symbol"] == broker_sym and p["type"] == side
+-        ]
+-        if len(same) >= limit:
+-            return (
+-                f"{sym} {side} bo'yicha ochiq pozitsiya bor ({len(same)}/{limit}), "
+-                f"takroriy kirish bloklandi."
+-            )
+-        return ""
++        multi = len(results) > 1
++        lines, untracked = [], False
++        for res in results:
++            tag = f" (hisob {res.get('login')})" if multi else ""
++            if res.get("ok"):
++                if res.get("is_active", True):
++                    self.db.add_mt5_trade(
++                        res["ticket"], sym, sig.direction,
++                        res["price"], sig.sl, sig.tp1, target_tp, res["volume"]
++                    )
++                else:
++                    untracked = True
++                lines.append(
++                    f"\n🤖 <b>AVTO-SAVDO OCHILDI{tag}:</b> #{res['ticket']} "
++                    f"({res['volume']} Lot @ <code>{res['price']}</code>)"
++                )
++            else:
++                lines.append(f"\n⚠️ <b>Avto-savdo ochilmadi{tag}:</b> {res.get('error')}")
++        if untracked:
++            lines.append("\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi.")
++        return "".join(lines)
+ 
+     # ─── Asosiy Signal Yuborish ────────────────────────────────────────────────
+     async def process_and_send_signal(self, sym, sig, state, ai_reason=None, chart_buf=None):
+@@ -157,27 +160,14 @@
+             min_q = float(self.db.get_setting("mt5_auto_quality", default_q))
+             if float(sig.quality) >= min_q:
+                 target_tp = float(sig.tp2 or sig.tp1)
+-                dup_note = self._duplicate_position_note(sym, sig.direction)
+-                if dup_note:
+-                    trade_res = {"ok": False, "error": dup_note}
+-                else:
+-                    # Lot shu hisobning kapitalidan hisoblanadi; minimal lot riskka
+-                    # sig'masa savdo ochilmaydi (0.01 ga "zaxira" tushish yo'q)
+-                    trade_res = self.mt5.open_trade(
+-                        sym, sig.direction, None, sig.sl, target_tp,
+-                        comment="Titan Auto", risk_perc=risk_pct
+-                    )
+-                if trade_res.get("ok"):
+-                    self.db.add_mt5_trade(
+-                        trade_res["ticket"], sym, sig.direction,
+-                        trade_res["price"], sig.sl, sig.tp1, target_tp, trade_res["volume"]
+-                    )
+-                    auto_note = (
+-                        f"\n🤖 <b>AVTO-SAVDO OCHILDI:</b> #{trade_res['ticket']} "
+-                        f"({trade_res['volume']} Lot @ <code>{trade_res['price']}</code>)"
+-                    )
+-                else:
+-                    auto_note = f"\n⚠️ <b>Avto-savdo ochilmadi:</b> {trade_res.get('error')}"
++                # Har hisobga o'z kapitalidan lot; minimal lot riskka sig'masa o'sha
++                # hisobda savdo ochilmaydi (0.01 ga "zaxira" tushish yo'q). Takroriy
++                # kirish ham har hisobning o'z pozitsiyalari bo'yicha tekshiriladi.
++                results = self.mt5.open_trade_all_accounts(
++                    sym, sig.direction, None, sig.sl, target_tp,
++                    comment="Titan Auto", risk_perc=risk_pct, check_duplicates=True
++                )
++                auto_note = self._handle_auto_results(results, sym, sig, target_tp)
+ 
+         uzt = datetime.now(timezone.utc) + timedelta(hours=5)
+         terminal_time = sig.timestamp.strftime('%H:%M') if hasattr(sig.timestamp, 'strftime') else str(sig.timestamp)
+diff -ru --strip-trailing-cr -x __pycache__ -x '*.pyc' -x '*.md' -x .pytest_cache work_v2/tests/test_manager_risk_flow.py work/tests/test_manager_risk_flow.py
+--- work_v2/tests/test_manager_risk_flow.py	2026-12-09 16:09:29.697871936 +0500
++++ work/tests/test_manager_risk_flow.py	2026-12-09 16:12:35.534121927 +0500
+@@ -1,5 +1,6 @@
+ """core/manager.py: avto-savdo har doim risk foizi bilan (0.01 zaxira lotsiz),
+-lot sig'masa sababi ko'rsatiladi, takroriy pozitsiya bloklanadi.
++Auto-Copy yoqilgan HAR hisobga alohida ochiladi, natija hisob bo'yicha ko'rsatiladi,
++takroriy tekshiruv har hisobda (MT5Client ichida) bajariladi.
+ """
+ 
+ import asyncio
+@@ -55,19 +56,23 @@
+ 
+ 
+ class FakeMT5:
+-    def __init__(self, lot=0.06, why="OK", positions=None, open_result=None):
++    """open_trade YO'Q: manager faqat open_trade_all_accounts ni chaqirishi kerak."""
++
++    def __init__(self, lot=0.06, why="OK", open_result=None, results=None):
+         self.lot, self.why = lot, why
+-        self.positions = positions or []
+-        self.open_result = open_result or {
++        ok = open_result or {
+             "ok": True,
+             "ticket": 7,
+             "price": 1.1002,
+             "volume": 0.06,
+         }
++        self.results = results or [
++            {"login": 1001, "server": "S", "is_active": True, **ok}
++        ]
+         self.open_calls = []
+ 
+     def get_account_info(self):
+-        return {"connected": True, "balance": 600.0, "equity": 600.0}
++        return {"connected": True, "login": 1001, "balance": 600.0, "equity": 600.0}
+ 
+     def calculate_lot(self, sym, entry, sl, risk):
+         return self.lot
+@@ -75,15 +80,9 @@
+     def calculate_lot_ex(self, sym, entry, sl, risk):
+         return self.lot, self.why
+ 
+-    def resolve_symbol(self, sym):
+-        return sym.replace("/", "")
+-
+-    def get_open_positions(self):
+-        return self.positions
+-
+-    def open_trade(self, *args, **kwargs):
++    def open_trade_all_accounts(self, *args, **kwargs):
+         self.open_calls.append((args, kwargs))
+-        return self.open_result
++        return self.results
+ 
+ 
+ def run(monkeypatch, mt5, auto="ON", streak=0, quality=90.0, **settings):
+@@ -104,6 +103,7 @@
+     ((args, kwargs),) = mt5.open_calls
+     assert args[2] is None  # 0.01 zaxira lot YO'Q
+     assert kwargs["risk_perc"] == pytest.approx(2.0)
++    assert kwargs["check_duplicates"] is True  # takroriy tekshiruv har hisobda
+ 
+ 
+ def test_auto_trade_risk_is_reduced_after_loss_streak(monkeypatch):
+@@ -143,35 +143,64 @@
+     assert mt5.open_calls == []
+ 
+ 
+-# ── takroriy pozitsiya (bir juftlik + bir yo'nalish) ─────────────────────────
+-def test_same_symbol_same_side_position_blocks_auto_trade(monkeypatch):
+-    mt5 = FakeMT5(positions=[{"symbol": "EURUSD", "type": "BUY"}])
+-    _, _, notifier = run(monkeypatch, mt5)
+-    assert mt5.open_calls == []
+-    assert "takroriy" in "\n".join(notifier.sent)
++# ── ikki hisob: har biriga alohida, natija hisob bo'yicha ─────────────────────
++TWO_OK = [
++    {
++        "login": 1001,
++        "server": "S",
++        "is_active": True,
++        "ok": True,
++        "ticket": 7,
++        "price": 1.1002,
++        "volume": 0.06,
++    },
++    {
++        "login": 1002,
++        "server": "S",
++        "is_active": False,
++        "ok": True,
++        "ticket": 8,
++        "price": 1.1002,
++        "volume": 0.01,
++    },
++]
++
++
++def test_each_account_result_is_reported_separately(monkeypatch):
++    results = [
++        TWO_OK[0],
++        {
++            "login": 1002,
++            "server": "S",
++            "is_active": False,
++            "ok": False,
++            "error": "Lot hisoblanmadi: X",
++        },
++    ]
++    mt5 = FakeMT5(results=results)
++    _, db, notifier = run(monkeypatch, mt5)
++    text = "\n".join(notifier.sent)
++    assert "hisob 1001" in text and "AVTO-SAVDO OCHILDI" in text
++    assert "hisob 1002" in text and "Avto-savdo ochilmadi" in text
++    assert "Lot hisoblanmadi: X" in text
++    assert len(db.trades) == 1
+ 
+ 
+-def test_opposite_side_or_other_symbol_does_not_block(monkeypatch):
+-    mt5 = FakeMT5(
+-        positions=[
+-            {"symbol": "EURUSD", "type": "SELL"},
+-            {"symbol": "USDCAD", "type": "BUY"},
+-        ]
+-    )
+-    run(monkeypatch, mt5)
+-    assert len(mt5.open_calls) == 1
++def test_single_account_message_has_no_account_tag(monkeypatch):
++    _, _, notifier = run(monkeypatch, FakeMT5())
++    assert "hisob 1001" not in "\n".join(notifier.sent)
+ 
+ 
+-def test_duplicate_limit_zero_disables_the_check(monkeypatch):
+-    mt5 = FakeMT5(positions=[{"symbol": "EURUSD", "type": "BUY"}])
+-    run(monkeypatch, mt5, mt5_max_pos_per_symbol="0")
+-    assert len(mt5.open_calls) == 1
++def test_only_active_account_trade_is_tracked_for_breakeven(monkeypatch):
++    mt5 = FakeMT5(results=TWO_OK)
++    _, db, notifier = run(monkeypatch, mt5)
++    assert [t[0] for t in db.trades] == [7]  # faqat faol hisob (#7)
++    assert "faqat faol hisob" in "\n".join(notifier.sent)
+ 
+ 
+-def test_duplicate_limit_two_allows_second_position(monkeypatch):
+-    mt5 = FakeMT5(positions=[{"symbol": "EURUSD", "type": "BUY"}])
+-    run(monkeypatch, mt5, mt5_max_pos_per_symbol="2")
+-    assert len(mt5.open_calls) == 1
++def test_no_tracking_hint_when_only_active_account_traded(monkeypatch):
++    _, _, notifier = run(monkeypatch, FakeMT5())
++    assert "faqat faol hisob" not in "\n".join(notifier.sent)
+ 
+ 
+ # ── avto-savdo shartlari o'zgarmagan ─────────────────────────────────────────
+diff -ru --strip-trailing-cr -x __pycache__ -x '*.pyc' -x '*.md' -x .pytest_cache work_v2/tests/test_mt5_client_guard.py work/tests/test_mt5_client_guard.py
+--- work_v2/tests/test_mt5_client_guard.py	2026-12-09 16:09:29.697300375 +0500
++++ work/tests/test_mt5_client_guard.py	2026-12-09 16:10:03.829949310 +0500
+@@ -3,6 +3,7 @@
+ """
+ 
+ import sqlite3
++import threading
+ import time
+ from types import SimpleNamespace as NS
+ 
+@@ -314,3 +315,200 @@
+ 
+     assert st["trades"] == 1 and st["wins"] == 1
+     assert st["net_profit"] == pytest.approx(5.0)
++
++
++# ── ikki hisobli avto-savdo: takroriy tekshiruv, qulf, sessiya ───────────────
++def position(symbol="EURUSD", type_=0, ticket=500):
++    return NS(
++        ticket=ticket,
++        symbol=symbol,
++        type=type_,
++        volume=0.01,
++        price_open=1.1,
++        price_current=1.1,
++        sl=1.09,
++        tp=1.12,
++        profit=0.0,
++        magic=272026,
++        comment="",
++    )
++
++
++def account_id(client, login):
++    return next(a["id"] for a in client.list_accounts() if a["login"] == login)
++
++
++def test_duplicate_check_is_per_account(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 600.0})
++    add_accounts(client, [1001, 1002])
++    fake.positions[1001] = [position()]  # BUY EURUSD faqat 1001 da bor
++
++    res = client.open_trade_all_accounts(
++        "EUR/USD", "buy", None, SL, TP, risk_perc=2.0, check_duplicates=True
++    )
++
++    by = {r["login"]: r for r in res}
++    assert not by[1001]["ok"] and "takroriy" in by[1001]["error"]
++    assert by[1002]["ok"]
++    assert [lg for lg, _ in fake.orders] == [1002]
++
++
++def test_duplicates_are_not_checked_unless_asked(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 600.0})
++    add_accounts(client, [1001, 1002])
++    fake.positions[1001] = [position()]
++    fake.positions[1002] = [position()]
++
++    res = client.open_trade_all_accounts("EUR/USD", "buy", None, SL, TP, risk_perc=2.0)
++
++    assert all(r["ok"] for r in res)  # 1-Click xulqi o'zgarmagan
++
++
++@pytest.mark.parametrize(
++    "limit, blocked",
++    [(None, True), ("1", True), ("2", False), ("0", False)],
++)
++def test_duplicate_limit_setting(monkeypatch, limit, blocked):
++    client, fake = make_client(monkeypatch, {1001: 600.0})
++    add_accounts(client, [1001])
++    fake.positions[1001] = [position()]
++    if limit is not None:
++        client.db.set_setting("mt5_max_pos_per_symbol", limit)
++
++    note = client.duplicate_position_note("EUR/USD", "buy")
++
++    assert bool(note) is blocked
++    if blocked:
++        assert "takroriy" in note
++
++
++def test_duplicate_ignores_other_side_and_other_symbol(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0})
++    add_accounts(client, [1001])
++    fake.positions[1001] = [position(type_=1), position("USDCAD", 0, ticket=501)]
++
++    assert client.duplicate_position_note("EUR/USD", "buy") == ""
++
++
++def test_result_carries_account_id_and_active_flag(monkeypatch):
++    client, _ = make_client(monkeypatch, {1001: 600.0, 1002: 600.0})
++    add_accounts(client, [1001, 1002])
++
++    res = client.open_trade_all_accounts("EUR/USD", "buy", None, SL, TP, risk_perc=2.0)
++
++    by = {r["login"]: r for r in res}
++    assert by[1001]["is_active"] is True and by[1002]["is_active"] is False
++    assert by[1001]["account_id"] == account_id(client, 1001)
++    assert by[1002]["account_id"] == account_id(client, 1002)
++
++
++def test_active_account_is_restored_after_multi_trade(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 600.0})
++    add_accounts(client, [1001, 1002])
++
++    client.open_trade_all_accounts("EUR/USD", "buy", None, SL, TP, risk_perc=2.0)
++
++    assert fake.current == 1001
++
++
++def test_one_account_crash_does_not_stop_others_and_restores_active(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 600.0, 1003: 600.0})
++    add_accounts(client, [1001, 1002, 1003])
++    real_open = client.open_trade
++
++    def flaky(*args, **kwargs):
++        if fake.current == 1002:
++            raise RuntimeError("boom")
++        return real_open(*args, **kwargs)
++
++    monkeypatch.setattr(client, "open_trade", flaky)
++
++    res = client.open_trade_all_accounts("EUR/USD", "buy", None, SL, TP, risk_perc=2.0)
++
++    by = {r["login"]: r for r in res}
++    assert by[1001]["ok"] and by[1003]["ok"]
++    assert not by[1002]["ok"] and "boom" in by[1002]["error"]
++    assert fake.current == 1001
++
++
++def test_all_auto_copy_off_falls_back_to_active_account(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 600.0})
++    add_accounts(client, [1001, 1002])
++    for a in client.list_accounts():
++        client.toggle_auto_copy(a["id"])
++
++    res = client.open_trade_all_accounts("EUR/USD", "buy", None, SL, TP, risk_perc=2.0)
++
++    assert len(res) == 1 and res[0]["ok"]
++    assert [lg for lg, _ in fake.orders] == [1001]
++
++
++def test_other_threads_wait_while_accounts_are_switching(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 600.0})
++    add_accounts(client, [1001, 1002])
++    seen, threads = [], []
++    real_order_send = fake.order_send
++
++    def order_send(req):
++        if fake.current == 1002 and not threads:
++            t = threading.Thread(
++                target=lambda: seen.append(client.get_account_info()["login"])
++            )
++            threads.append(t)
++            t.start()
++            time.sleep(0.2)  # qulf bo'lmasa, t shu yerda 1002 ni ko'rib bo'lardi
++        return real_order_send(req)
++
++    fake.order_send = order_send
++
++    client.open_trade_all_accounts("EUR/USD", "buy", None, SL, TP, risk_perc=2.0)
++    threads[0].join(timeout=5)
++
++    assert seen == [1001]  # qulf: savdo tugab, faol hisobga qaytgach
++
++
++def test_account_session_switches_and_restores(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 70.0})
++    add_accounts(client, [1001, 1002])
++
++    with client.account_session(account_id(client, 1002)) as (ok, _msg):
++        assert ok and fake.current == 1002
++
++    assert fake.current == 1001
++
++
++def test_account_session_restores_even_on_error(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 70.0})
++    add_accounts(client, [1001, 1002])
++
++    with pytest.raises(ValueError):
++        with client.account_session(account_id(client, 1002)):
++            raise ValueError("x")
++
++    assert fake.current == 1001
++
++
++def test_account_session_reports_unknown_account(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0})
++    add_accounts(client, [1001])
++
++    with client.account_session(999) as (ok, msg):
++        assert not ok and "topilmadi" in msg
++
++    assert fake.current == 1001
++
++
++def test_account_session_blocks_other_threads(monkeypatch):
++    client, fake = make_client(monkeypatch, {1001: 600.0, 1002: 70.0})
++    add_accounts(client, [1001, 1002])
++    seen = []
++
++    with client.account_session(account_id(client, 1002)):
++        t = threading.Thread(
++            target=lambda: seen.append(client.get_account_info()["login"])
++        )
++        t.start()
++        time.sleep(0.2)
++    t.join(timeout=5)
++
++    assert seen == [1001]
+Only in work/tests: test_telegram_multi_account.py
+diff -ru --strip-trailing-cr -x __pycache__ -x '*.pyc' -x '*.md' -x .pytest_cache work_v2/utils/mt5_client.py work/utils/mt5_client.py
+--- work_v2/utils/mt5_client.py	2026-12-09 16:09:29.696310003 +0500
++++ work/utils/mt5_client.py	2026-12-09 16:12:42.219058831 +0500
+@@ -1,6 +1,9 @@
++import functools
+ import logging
++import threading
++from contextlib import contextmanager
+ from datetime import datetime, timezone
+-from typing import Optional, Tuple, Dict, List
++from typing import Iterator, Optional, Tuple, Dict, List
+ 
+ from utils import lot_sizing, mt5_stats
+ 
+@@ -14,11 +17,24 @@
+     MT5_AVAILABLE = False
+ 
+ 
++def _synchronized(method):
++    """MT5 moduli butun jarayon uchun BITTA ulanish. Hisob almashayotganda boshqa
++    oqim (monitor, Telegram, manager) noto'g'ri hisobga tegmasligi uchun qulf."""
++
++    @functools.wraps(method)
++    def wrapper(self, *args, **kwargs):
++        with self._lock:
++            return method(self, *args, **kwargs)
++
++    return wrapper
++
++
+ class MT5Client:
+     """MetaTrader 5 bilan ishlash uchun yagona mijoz (ulanish, lot, savdo, BU, panic)."""
+ 
+     def __init__(self, db):
+         self.db = db
++        self._lock = threading.RLock()
+         self._init_accounts_table()
+ 
+     def _init_accounts_table(self):
+@@ -66,6 +82,7 @@
+         login = int(login_str) if login_str.isdigit() else None
+         return login, password, server
+ 
++    @_synchronized
+     def connect(
+         self, login: int, password: str, server: str, save: bool = True, terminal_path: str = ""
+     ) -> Tuple[bool, str]:
+@@ -130,6 +147,7 @@
+             f"Balans: <b>${info.balance:,.2f}</b> | Equity: <b>${info.equity:,.2f}</b>"
+         )
+ 
++    @_synchronized
+     def ensure_connected(self) -> Tuple[bool, str]:
+         if not MT5_AVAILABLE:
+             return False, "MetaTrader5 kutubxonasi o'rnatilmagan."
+@@ -143,6 +161,7 @@
+             return False, "MT5 login/parol/server saqlanmagan."
+         return self.connect(login, password, server, save=False)
+ 
++    @_synchronized
+     def disconnect(self) -> None:
+         self.db.set_setting("mt5_enabled", "0")
+         if MT5_AVAILABLE:
+@@ -151,6 +170,7 @@
+             except Exception:
+                 pass
+ 
++    @_synchronized
+     def get_account_info(self) -> Dict:
+         if not MT5_AVAILABLE or self.db.get_setting("mt5_enabled", "0") != "1":
+             return {"connected": False}
+@@ -175,6 +195,7 @@
+         }
+ 
+     # ─── Symbol & Spread ───────────────────────────────────────────────────────
++    @_synchronized
+     def resolve_symbol(self, sym: str) -> Optional[str]:
+         if not MT5_AVAILABLE:
+             return None
+@@ -200,6 +221,7 @@
+                     return s.name
+         return None
+ 
++    @_synchronized
+     def check_spread(self, mt5_sym: str) -> Tuple[bool, float, float]:
+         max_pips = float(self.db.get_setting("mt5_max_spread_pips", "3.5"))
+         info = mt5.symbol_info(mt5_sym)
+@@ -213,6 +235,7 @@
+         return (current_pips <= max_pips), current_pips, max_pips
+ 
+     # ─── Kunlik Zarar Limiti (Daily Drawdown Guard) ───────────────────────────
++    @_synchronized
+     def check_daily_drawdown(self) -> Tuple[bool, str, Dict]:
+         limit_pct = float(self.db.get_setting("mt5_daily_dd_pct", "3.0"))
+         acc = self.get_account_info()
+@@ -258,6 +281,7 @@
+         )
+         return t_size, t_val
+ 
++    @_synchronized
+     def calculate_lot_ex(
+         self, sym: str, entry: float, sl: float, risk_perc: float
+     ) -> Tuple[Optional[float], str]:
+@@ -285,6 +309,7 @@
+             float(info.volume_step) or 0.01,
+         )
+ 
++    @_synchronized
+     def calculate_lot(
+         self, sym: str, entry: float, sl: float, risk_perc: float
+     ) -> Optional[float]:
+@@ -303,6 +328,7 @@
+             return mt5.ORDER_FILLING_FOK
+         return mt5.ORDER_FILLING_RETURN
+ 
++    @_synchronized
+     def open_trade(
+         self,
+         sym: str,
+@@ -408,6 +434,7 @@
+             "tp": req["tp"],
+         }
+ 
++    @_synchronized
+     def get_open_positions(self) -> List[Dict]:
+         ok, _ = self.ensure_connected()
+         if not ok:
+@@ -430,6 +457,7 @@
+             })
+         return out
+ 
++    @_synchronized
+     def close_position(self, ticket: int, volume: Optional[float] = None) -> Tuple[bool, str]:
+         ok, msg = self.ensure_connected()
+         if not ok:
+@@ -468,6 +496,7 @@
+             return False, f"Yopishda xato: {err}"
+         return True, f"#{ticket} ({p.symbol}, {close_vol} Lot) yopildi."
+ 
++    @_synchronized
+     def modify_sl_tp(self, ticket: int, sl: Optional[float] = None, tp: Optional[float] = None) -> Tuple[bool, str]:
+         ok, msg = self.ensure_connected()
+         if not ok:
+@@ -495,6 +524,7 @@
+             return False, f"SL/TP o'zgartirishda xato: {err}"
+         return True, f"#{ticket} ({p.symbol}) SL → <code>{new_sl}</code> ga o'tkazildi."
+ 
++    @_synchronized
+     def move_to_breakeven(self, ticket: int) -> Tuple[bool, str]:
+         ok, msg = self.ensure_connected()
+         if not ok:
+@@ -505,6 +535,7 @@
+         p = pos_list[0]
+         return self.modify_sl_tp(ticket, sl=float(p.price_open))
+ 
++    @_synchronized
+     def panic_close_all(self) -> Dict:
+         ok, msg = self.ensure_connected()
+         if not ok:
+@@ -531,6 +562,7 @@
+         return {"ok": True, "closed": closed, "cancelled": cancelled, "errors": errors}
+ 
+     # ─── Auto-Breakeven & TP1 50% Partial Close ───────────────────────────────
++    @_synchronized
+     def process_breakeven_and_partial(self) -> List[str]:
+         events = []
+         ok, _ = self.ensure_connected()
+@@ -583,6 +615,7 @@
+ 
+         return events
+ 
++    @_synchronized
+     def get_positions_by_magic(self, magic: int) -> list:
+         ok, _ = self.ensure_connected()
+         if not ok:
+@@ -602,6 +635,7 @@
+                 })
+         return res
+ 
++    @_synchronized
+     def close_positions_by_magic(self, magic: int) -> tuple:
+         if not self.ensure_connected():
+             return False, "MT5 ulanmagan"
+@@ -620,6 +654,7 @@
+             return False, f"{closed} ta yopildi, xatolar: {'; '.join(errs[:2])}"
+         return True, f"✅ Magic #{magic} bo'yicha {closed} ta bitim yopildi."
+ 
++    @_synchronized
+     def get_deals_summary_by_magic(self, magic: int, days: int = 7) -> dict:
+         if not self.ensure_connected():
+             return {"connected": False, "trades": 0, "wins": 0, "profit": 0.0}
+@@ -783,6 +818,7 @@
+         self.db._execute_query("UPDATE mt5_accounts SET terminal_path = ? WHERE id = ?", (clean_p, int(acc_id)))
+         return True, f"✅ Terminal yo'li yangilandi: <code>{clean_p or 'Standart (Avto)'}</code>"
+ 
++    @_synchronized
+     def connect_account(self, acc_id: int, set_active: bool = True) -> Tuple[bool, str]:
+         rec = self.get_account_record(acc_id)
+         if not rec:
+@@ -795,6 +831,7 @@
+             terminal_path=rec.get("terminal_path", ""),
+         )
+ 
++    @_synchronized
+     def restore_active_account(self) -> None:
+         active = self.get_active_account_record()
+         if not active or not MT5_AVAILABLE:
+@@ -813,6 +850,7 @@
+         except Exception:
+             pass
+ 
++    @_synchronized
+     def get_account_analytics(self, acc_id: Optional[int] = None, days: int = 30, restore_active: bool = True) -> Dict:
+         """Tanlangan hisob bo'yicha to'liq professional trader statistikasi, margin va ochiq bitimlarni qaytaradi."""
+         rec = self.get_account_record(acc_id) if acc_id else self.get_active_account_record()
+@@ -951,6 +989,7 @@
+             if restore_active:
+                 self.restore_active_account()
+ 
++    @_synchronized
+     def get_all_accounts_summary(self) -> Dict:
+         """Barcha saqlangan hisoblar bo'yicha umumiy balans, equity, P&L va bitimlar sonini yig'adi."""
+         accs = self.list_accounts()
+@@ -992,6 +1031,60 @@
+             "total_positions": tot_pos,
+         }
+ 
++    @_synchronized
++    def duplicate_position_note(self, sym: str, direction: str) -> str:
++        """Ulangan hisobda bir juftlik + bir yo'nalishda ochiq pozitsiya limitiga
++        yetilgan bo'lsa, sababi (aks holda bo'sh qator).
++
++        Limit: mt5_max_pos_per_symbol (standart 1, 0 = cheklovsiz). Boshqa magic
++        (EA, qo'lda) pozitsiyalari ham hisoblanadi: ekspozitsiya shu hisobda yig'iladi.
++        """
++        try:
++            limit = int(float(self.db.get_setting("mt5_max_pos_per_symbol", "1")))
++        except (TypeError, ValueError):
++            limit = 1
++        if limit <= 0:
++            return ""
++        broker_sym = self.resolve_symbol(sym) or sym
++        side = "BUY" if direction.lower() == "buy" else "SELL"
++        same = [
++            p for p in self.get_open_positions()
++            if p["symbol"] == broker_sym and p["type"] == side
++        ]
++        if len(same) >= limit:
++            return (
++                f"{sym} {side} bo'yicha ochiq pozitsiya bor ({len(same)}/{limit}), "
++                f"takroriy kirish bloklandi."
++            )
++        return ""
++
++    @contextmanager
++    def account_session(self, acc_id: int) -> Iterator[Tuple[bool, str]]:
++        """Bitta hisobga vaqtincha o'tadi, ish tugagach faol hisobga qaytaradi.
++
++        Qulf butun blok davomida ushlanadi: boshqa oqimlar orada MT5 ga tegmaydi.
++        Foydalanish: ``with mt5.account_session(5) as (ok, msg): ...``
++        """
++        with self._lock:
++            try:
++                ok, msg = self.connect_account(acc_id, set_active=False)
++                yield ok, msg
++            finally:
++                self.restore_active_account()
++
++    def _open_checked(
++        self, symbol, direction, lot, sl, tp, comment, risk_perc, check_duplicates
++    ) -> Dict:
++        """Ulangan hisobda (ixtiyoriy takroriy tekshiruvdan so'ng) savdo ochadi."""
++        if check_duplicates:
++            note = self.duplicate_position_note(symbol, direction)
++            if note:
++                return {"ok": False, "error": note}
++        return self.open_trade(
++            symbol, direction, lot, sl, tp, comment=comment, risk_perc=risk_perc
++        )
++
++    @_synchronized
+     def open_trade_all_accounts(
+         self,
+         symbol: str,
+@@ -1001,29 +1094,55 @@
+         tp: float,
+         comment: str = "Titan Multi",
+         risk_perc: Optional[float] = None,
++        check_duplicates: bool = False,
+     ) -> List[Dict]:
+-        """Auto-Copy yoqilgan barcha hisoblarda bir vaqtda savdo ochadi.
++        """Auto-Copy yoqilgan barcha hisoblarda savdo ochadi (hisoblar KETMA-KET).
+ 
+         risk_perc berilsa, HAR hisobga o'z kapitaliga mos lot hisoblanadi.
+         Faqat lot berilsa, u hamma hisobga bir xil beriladi va kichik hisobda
+         risk himoyasi (mt5_max_risk_pct) uni bloklashi mumkin.
++        check_duplicates=True bo'lsa, takroriy kirish (mt5_max_pos_per_symbol)
++        HAR hisobning o'z pozitsiyalari bo'yicha tekshiriladi.
++
++        Natija: har hisob uchun lug'at (login, server, account_id, is_active, ok, ...).
++        Bitta hisobdagi xato qolganlarini to'xtatmaydi; oxirida faol hisobga qaytiladi.
+         """
+         accs = [a for a in self.list_accounts() if a.get("auto_copy")]
+         if not accs:
+-            res = self.open_trade(
+-                symbol, direction, lot, sl, tp, comment=comment, risk_perc=risk_perc
++            res = self._open_checked(
++                symbol, direction, lot, sl, tp, comment, risk_perc, check_duplicates
+             )
+-            return [{"login": self.db.get_setting("mt5_login", ""), "server": self.db.get_setting("mt5_server", ""), **res}]
++            return [{
++                "login": self.db.get_setting("mt5_login", ""),
++                "server": self.db.get_setting("mt5_server", ""),
++                "is_active": True,
++                **res,
++            }]
+ 
+         results = []
+-        for rec in accs:
+-            ok, msg = self.connect_account(rec["id"], set_active=False)
+-            if not ok:
+-                results.append({"login": rec["login"], "server": rec["server"], "ok": False, "error": msg})
+-                continue
+-            res = self.open_trade(
+-                symbol, direction, lot, sl, tp, comment=comment, risk_perc=risk_perc
+-            )
+-            results.append({"login": rec["login"], "server": rec["server"], **res})
+-        self.restore_active_account()
++        try:
++            for rec in accs:
++                entry = {
++                    "login": rec["login"],
++                    "server": rec["server"],
++                    "account_id": rec["id"],
++                    "is_active": bool(rec["is_active"]),
++                }
++                try:
++                    ok, msg = self.connect_account(rec["id"], set_active=False)
++                    if not ok:
++                        res = {"ok": False, "error": msg}
++                    else:
++                        res = self._open_checked(
++                            symbol, direction, lot, sl, tp, comment,
++                            risk_perc, check_duplicates,
++                        )
++                except Exception as e:  # bitta hisob xatosi qolganlarini to'xtatmasin
++                    logger.exception(
++                        "open_trade_all_accounts: %s hisobda xato", rec["login"]
++                    )
++                    res = {"ok": False, "error": f"Kutilmagan xato: {e}"}
++                results.append({**entry, **res})
++        finally:
++            self.restore_active_account()
+         return results
+diff -ru --strip-trailing-cr -x __pycache__ -x '*.pyc' -x '*.md' -x .pytest_cache work_v2/utils/telegram.py work/utils/telegram.py
+--- work_v2/utils/telegram.py	2026-12-09 16:09:29.696368541 +0500
++++ work/utils/telegram.py	2026-12-09 16:11:27.594300330 +0500
+@@ -740,18 +740,25 @@
+                 )
+                 ok_lines = []
+                 err_lines = []
++                untracked = False
+                 for res in results:
+                     if res.get("ok"):
+-                        self.db.add_mt5_trade(
+-                            res["ticket"], sig_data["symbol"], sig_data["direction"],
+-                            res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
+-                        )
++                        # Monitor (Auto-BU/Partial) faqat faol hisobni ko'radi
++                        if res.get("is_active", True):
++                            self.db.add_mt5_trade(
++                                res["ticket"], sig_data["symbol"], sig_data["direction"],
++                                res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
++                            )
++                        else:
++                            untracked = True
+                         ok_lines.append(
+                             f"✅ Hisob <code>{res.get('login')}</code>: 🎫 <code>#{res['ticket']}</code> | {res['volume']} Lot @ <code>{res['price']}</code>"
+                         )
+                     else:
+                         err_lines.append(f"❌ Hisob <code>{res.get('login')}</code>: {res.get('error', 'Xato')}")
+                 summary_msg = f"🚀 <b>MT5 Savdo Natijasi ({sig_data['symbol']} {sig_data['direction'].upper()}):</b>\n" + "\n".join(ok_lines + err_lines)
++                if untracked:
++                    summary_msg += "\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi."
+                 await self.send(summary_msg, cid=uid)
+                 return off
+ 
+@@ -923,9 +930,8 @@
+             elif d.startswith("mt5_acc_bu:") and is_admin:
+                 _, acc_s, tkt_s = d.split(":")
+                 acc_id, ticket = int(acc_s), int(tkt_s)
+-                self.mt5.connect_account(acc_id, set_active=False)
+-                ok, msg = self.mt5.move_to_breakeven(ticket)
+-                self.mt5.restore_active_account()
++                with self.mt5.account_session(acc_id) as (conn_ok, conn_msg):
++                    ok, msg = self.mt5.move_to_breakeven(ticket) if conn_ok else (False, conn_msg)
+                 await self.send(msg, cid=uid)
+                 await self._send_account_positions(uid, acc_id)
+                 return off
+@@ -933,9 +939,8 @@
+             elif d.startswith("mt5_acc_close:") and is_admin:
+                 _, acc_s, tkt_s = d.split(":")
+                 acc_id, ticket = int(acc_s), int(tkt_s)
+-                self.mt5.connect_account(acc_id, set_active=False)
+-                ok, msg = self.mt5.close_position(ticket)
+-                self.mt5.restore_active_account()
++                with self.mt5.account_session(acc_id) as (conn_ok, conn_msg):
++                    ok, msg = self.mt5.close_position(ticket) if conn_ok else (False, conn_msg)
+                 await self.send(msg, cid=uid)
+                 await self._send_account_positions(uid, acc_id)
+                 return off

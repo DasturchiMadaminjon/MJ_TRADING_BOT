@@ -60,10 +60,14 @@ async def test_ai_truncation_and_safety_config():
     assert "yakunlang" in persona.lower() or "tugating" in persona.lower()
     
     # 2. Safety Settings mavjudligini tekshirish (Logika tekshiruvi)
-    # Biz utils/ai_engine.py dagi get_analysis metodini mock qilmasdan 
+    # Biz utils/ai_engine.py dagi metodlarni mock qilmasdan
     # to'g'ridan-to'g'ri kod strukturasini tahlil qilamiz.
+    # Claude/Gemini ajratilgandan beri Gemini sozlamalari (safety, [TAMOM],
+    # generate_content) get_analysis da emas, _get_gemini_analysis da turadi.
     import inspect
-    source = inspect.getsource(engine.get_analysis)
+    source = inspect.getsource(engine.get_analysis) + inspect.getsource(
+        engine._get_gemini_analysis
+    )
     assert "BLOCK_NONE" in source, "Safety settings hali ham faol!"
     assert "[TAMOM]" in source, "Completion marker ([TAMOM]) instruksiyada yo'q!"
     assert "generate_content" in source, "Hamon chat sessiyasi ishlatilmoqda!"
