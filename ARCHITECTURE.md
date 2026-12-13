@@ -160,6 +160,9 @@ Har bir yangi funksiya quyidagi qatlamlar orqali o'tadi:
 | 2026-12-13 | D4.7: USD/JPY pip qiymati `1000 / kurs` (`position_sizer.pip_value_per_lot`); `tests/test_position_sizer_jpy.py` | Claude |
 | 2026-12-13 | D4.8: `utils/ai_engine.py` ga `get_analysis(rag_query=)` va `evaluate_trade_signal` da `book_context` bloki + qisqa RAG so'rovi (ishchi fayl eski nusxa edi); `tests/test_ai_book_context.py` yashil | Claude |
 | 2026-12-13 | D4.9: `tests/conftest.py` ga `MPLBACKEND=Agg` qaytarildi (Tk jarayonni o'chirmasin), DB izolyatsiya fixture saqlandi; `tests/test_conftest_isolation.py` | Claude |
+| 2026-12-13 | D4.10: `ShadowJournal.__init__` ulanishni `closing()` bilan yopadi (Python 3.11+ da GC gacha ochiq qolib, Windows'da WinError 32 berardi); `tests/test_shadow_journal_closes_connections.py` | Claude |
+| 2026-12-13 | D4.11: `tests/test_requirements_file_valid.py`: requirements.txt qatorlari parse bo'lishi va marker o'zgaruvchisi paket nomi bo'lmasligi shart (yolg'iz `sys_platform ==win32` qatori pip'ni yiqitgan edi) | Claude |
+| 2026-12-13 | D4.12: `tests/test_telegram_multi_account.py`: soxta `FakeDB.add_mt5_trade` haqiqiy imzoga (`login=None`) moslandi; 1-Click testlari bitim faol hisob logini bilan yozilishini ham tekshiradi | Claude |
 
 ---
 *Titan V27.2 - Barqarorlik, Professionalizm va Yuqori Sifat uchun yaratilgan.*

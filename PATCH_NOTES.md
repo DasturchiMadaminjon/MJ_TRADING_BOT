@@ -1,3 +1,47 @@
+# D4.12 TUZATISH — test_telegram_multi_account.py: FakeDB `login` kalit so'zini bilmasdi (2026-12-13)
+
+| O'zgarish | Tafsilot |
+|---|---|
+| Belgi | To'liq `pytest tests` da 2 yiqilish: `test_one_click_tracks_only_active_account_trade`, `test_one_click_single_account_has_no_hint` — `TypeError: FakeDB.add_mt5_trade() got an unexpected keyword argument 'login'` |
+| Sabab | Ishlab chiqarish kodi to'g'ri: `utils/telegram.py` 1-Click da `self.db.add_mt5_trade(..., login=res.get("login"))` chaqiradi, haqiqiy `DatabaseManager.add_mt5_trade(..., login=None)` ham shuni qabul qiladi. Test ichidagi soxta `FakeDB.add_mt5_trade(self, *args)` esa `login` ni bilmasdi (ko'p hisob qo'shilganda soxta sinf yangilanmay qolgan) |
+| Tuzatish | Faqat test fayli (+5/−1 qator, CRLF saqlandi). `FakeDB.add_mt5_trade(self, *args, login=None)` haqiqiy imzo bilan bir xil, `self.logins` ro'yxatiga yozadi. Ishlab chiqarish kodiga tegilmadi |
+| Kuchaytirish | Ikkala 1-Click testiga `assert n.db.logins == [1001]` qo'shildi: bitim aynan FAOL hisob logini bilan yozilishi tekshiriladi. Mutatsiya: `login=None` yoki `login=res.get("server")` qilinsa ikkala test qizaradi (avval bu xatoni hech narsa ushlamasdi) |
+| Natija | `tests/test_telegram_multi_account.py` 6/6, `tests/test_multi_account_trades.py` bilan birga yashil. Sandbox: pytest 1421 (mening daraxtim) / 1444 (sizning AI fayllaringiz va to'g'ri `requirements.txt` bilan), unittest 591 OK |
+
+Commit xabari: `test(multi-account): FakeDB.add_mt5_trade login qabul qiladigan va loginni tekshiradigan qilindi`
+
+---
+
+# D4.11 TUZATISH — requirements.txt qatorlarini tekshiruvchi test (2026-12-13)
+
+| O'zgarish | Tafsilot |
+|---|---|
+| Belgi | `pip install -r requirements.txt` "No matching distribution found for sys_platform==win32" bilan yiqilardi. 43-qatorda yolg'iz `sys_platform ==win32` turardi (41-qatorda `pywin32==312`). Pip uni `sys_platform` nomli paket deb o'qiydi |
+| Sabab | Qator `25d7758` commitida paydo bo'lgan, tarixda boshqa joyda yo'q. `scripts/update_requirements.py` uni yoza olmaydi: `--add` ga `sys_platform`, `sys_platform ==win32`, `pywin32 ; sys_platform == "win32"` berilsa ham "O'rnatilmagan (yozilmadi)" deydi va fayldagi tayyor qatorga tegmaydi. Demak qator qo'lda yoki boshqa vosita bilan yozilgan. Niyat `pywin32==312 ; sys_platform == "win32"` (pywin32 faqat Windows'da) bo'lgan |
+| Tuzatish | `requirements.txt` sizning faylingiz: 43-qator o'chiriladi, 41-qator `pywin32==312 ; sys_platform == "win32"` bo'ladi (PowerShell buyrug'i yetkazma xabarida). Vositam bu markerni o'zgartirmay saqlaydi (`tests/test_requirements_sync.py` da tekshirilgan) |
+| Testlar | `tests/test_requirements_file_valid.py` (2): har qator `packaging.Requirement` bilan parse bo'ladimi va talab nomi PEP 508 marker o'zgaruvchisi (`sys_platform`, `platform_system`, ...) emasmi. `requirements.txt` yo'q bo'lsa skip. BOM va UTF-16 (PowerShell 5.1 `>` yozuvi) o'qiladi. RED: sizning 43-qatoringiz bilan ikkalasi qizil. Mutatsiya: yolg'iz `sys_platform` qatori va `pywin32 ==` ushlandi |
+
+Commit xabarlari:
+- `fix(deps): requirements.txt dagi buzuq marker qatori tuzatildi`
+- `test(requirements): requirements.txt qatorlari to'g'riligini tekshiruvchi test qo'shildi`
+
+---
+
+# D4.10 TUZATISH — Windows'da testlar "WinError 32" bilan yiqilardi: ShadowJournal ulanishni yopmasdi (2026-12-13)
+
+| O'zgarish | Tafsilot |
+|---|---|
+| Belgi | To'liq `pytest tests` (Windows, Python 3.11, 1757 test) endi oxirigacha yetdi va 45 yiqilish ko'rsatdi: 43 tasi `PermissionError: [WinError 32]` (fayl band), 2 tasi `FakeDB.add_mt5_trade() got an unexpected keyword argument 'login'`. WinError 32: `test_word_plan_compliance.py` (39), `test_d4_v276_port.py` (2), `test_d3_v275_port.py` (1), `test_d4_1_session_tag.py` (1), ya'ni vaqtinchalik papkada `ShadowJournal` fayli bor testlar |
+| Sabab | `ShadowJournal.__init__` ulanishni `with self._connect() as conn:` bilan ishlatardi. sqlite3 da `with` faqat commit qiladi, ulanishni yopmaydi. Python 3.11+ da `Connection` o'zining statement keshi (`functools.lru_cache`) bilan havola halqasi hosil qiladi, shuning uchun yopilmagan ulanish funksiya tugaganda emas, faqat keyingi GC da yopiladi. Linux ochiq faylni baribir o'chiradi, Windows `WinError 32` beradi. Natija GC vaqtiga bog'liq: shuning uchun ba'zi testlar yiqilgan, ba'zilari o'tgan |
+| `utils/shadow_journal.py` | Bitta qator: `with closing(self._connect()) as conn, conn:` (commit saqlandi, ulanish yopiladi). Boshqa metodlar avvaldan `closing()` ishlatadi |
+| Tekshiruv | Linux'da Windows holati taqlid qilindi: papka o'chirilayotganda ichida ochiq fayl bormi (`/proc/self/fd`). Tuzatishdan oldin 163 holat (`shadow.db`, `s.db`, `j.db`), keyin 0 |
+| Testlar | `tests/test_shadow_journal_closes_connections.py` (3). RED: 2 qizil, sxema testi yashil. Mutatsiya: tuzatishni qaytarish ikkala qizilni qaytardi |
+| Tegilmadi | `tests/test_telegram_multi_account.py` dagi 2 yiqilish: bu sizning fayl (mening daraxtimda yo'q), uning `FakeDB.add_mt5_trade` i `login=` ni qabul qilmaydi, `utils/telegram.py` esa ko'p hisobli rejimda `login=` bilan chaqiradi. Fayl ko'rilgach alohida tuzatiladi |
+
+Commit xabari: `fix(shadow-journal): __init__ ulanishni yopadigan qilindi (Windows WinError 32)`
+
+---
+
 # D4.9 TUZATISH — conftest.py: grafik uchun Agg qaytarildi, testlar real bazaga tegmasin (2026-12-13)
 
 | O'zgarish | Tafsilot |
