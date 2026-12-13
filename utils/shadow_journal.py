@@ -281,7 +281,9 @@ class ShadowJournal:
         self._lock = threading.RLock()
         folder = os.path.dirname(os.path.abspath(db_path))
         os.makedirs(folder, exist_ok=True)
-        with self._connect() as conn:
+        # closing(): `with conn` faqat commit qiladi, yopmaydi. Python 3.11+ da yopilmagan
+        # ulanish GC gacha ochiq turadi va Windows'da faylni o'chirishga yo'l qo'ymaydi.
+        with closing(self._connect()) as conn, conn:
             conn.executescript(_SCHEMA)
 
     # -- ichki ---------------------------------------------------------------
