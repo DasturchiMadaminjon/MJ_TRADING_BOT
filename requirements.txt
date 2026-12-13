@@ -41,3 +41,4 @@ matplotlib==3.10.9
 pywin32==312
 websockets==16.0
 sys_platform ==win32
+pypdf==7.3.1
