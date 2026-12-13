@@ -1,3 +1,17 @@
+# D4.8 TUZATISH — ai_engine.py: kitob konteksti va qisqa RAG so'rovi ishchi faylga qo'shildi (2026-12-13)
+
+| O'zgarish | Tafsilot |
+|---|---|
+| Sabab | Ishchi `utils/ai_engine.py` eski nusxa bo'lib chiqdi: `book_context` va `rag_query` yo'q edi. `tests/test_ai_book_context.py` dagi 3 ta test shu sababli qizil edi (`KeyError: 'rag_query'`, `TypeError: get_analysis() got an unexpected keyword argument 'rag_query'`, promptda "KITOB QOIDALARI" yo'q) |
+| Oqibati (tuzatishdan oldin) | Bot yiqilmagan, lekin kitob qoidalari (sessiya/killzone eslatmasi) AI promptiga kirmagan va RAG qidiruvi butun uzun prompt bilan ishlagan, ya'ni qidiruv sifati past edi. Jim ishlamaydigan funksiya |
+| `utils/ai_engine.py` | Faqat 20 satr, 5 ta joy: (1) `get_analysis(..., rag_query: str = None)` parametri; (2) RAG qidiruvi `rag_query or prompt` bilan; (3) `evaluate_trade_signal` da `signal_data['book_context']` dan `book_block` va qisqa `rag_query` (`SYMBOL YO'NALISH SMC order block FVG ...`); (4) `book_block` promptda "VAZIFA:" dan oldin; (5) `get_analysis` chaqiruviga `rag_query=rag_query` |
+| Tegilmadi | `_get_gemini_analysis`, `_get_claude_analysis`, `_rotate_key`, provayder tanlash va avto-fallback, `parse_verdict`, personalar. Sizning faylingiz asos qilib olindi, CRLF saqlandi |
+| Testlar | Yangi test yozilmadi: `tests/test_ai_book_context.py` (4) kerakli xatti-harakatni avvaldan tekshiradi. RED: sizning faylingiz bilan 3 ta qizil, 1 ta o'tgan. GREEN: shu 4 ta + sizning `test_ai_key_rotation_tdd.py`, `test_ai_switching.py`, `test_ai_verdict.py` = 48/48. Mutatsiya: `rag_query or prompt` ni `prompt` ga qaytarish, `book_block` ni olib tashlash va `rag_query` ni uzatmaslik, uchalasi ham testni qizartirdi |
+
+Commit xabari: `fix(ai-engine): kitob konteksti va rag_query ishchi faylga qo'shildi`
+
+---
+
 # D4.7 TUZATISH — USD/JPY pip qiymati kursga bog'landi (2026-12-13)
 
 | O'zgarish | Tafsilot |

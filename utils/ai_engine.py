@@ -245,7 +245,8 @@ class AIEngine:
 
     async def get_analysis(
         self, prompt: str, context_type: str = "technical",
-        image_bytes: bytes = None, provider: str = "GEMINI"
+        image_bytes: bytes = None, provider: str = "GEMINI",
+        rag_query: str = None
     ) -> str:
         logger.info(f"[ENGINE] context={context_type}, provider={provider}, img={image_bytes is not None}")
 
@@ -254,7 +255,7 @@ class AIEngine:
         if self.rag:
             try:
                 # RAG qidiruvi sinxron va og'ir: event loop ni qotirmasligi uchun thread da
-                rag_text = await asyncio.to_thread(self.rag.search, prompt)
+                rag_text = await asyncio.to_thread(self.rag.search, rag_query or prompt)
             except Exception as e:
                 logger.warning(f"[ENGINE] RAG qidiruvi xatosi: {type(e).__name__}")
             rag_text = rag_text or ""
@@ -313,7 +314,14 @@ class AIEngine:
         direction = signal_data.get('direction', 'N/A').upper()
         quality = signal_data.get('quality', 0)
         reason = signal_data.get('reason', 'N/A')
-        
+        book_context = signal_data.get('book_context')
+        book_block = f"{book_context}\n\n" if book_context else ""
+        # RAG (kitoblar) uchun qisqa va aniq so'rov: uzun prompt qidiruv sifatini buzadi
+        rag_query = (
+            f"{symbol} {direction} SMC order block FVG premium discount killzone "
+            f"fibonacci engulfing liquidity sweep CHoCH risk"
+        )
+
         prompt = (
             f"🆘 DIQQAT: YANGI SMC SIGNAL ANIQLANDI!\n\n"
             f"📊 INSTRUMENT: {symbol}\n"
@@ -323,6 +331,7 @@ class AIEngine:
             f"🎯 MAQSAD (TP1): {signal_data.get('tp1', 'N/A')}\n"
             f"💎 INDIKATOR SIFATI: {quality}%\n"
             f"🧠 INDIKATOR ASOSI: {reason}\n\n"
+            f"{book_block}"
             f"VAZIFA: Ushbu signalni SMC tamoyillari (Structure, Liquidity, FVG) bo'yicha tahlil qiling. "
             f"Agar {quality} < 60 bo'lsa, qat'iyroq yondashing.\n\n"
             f"🔴 MUHIM QOIDA (VERDICT FIRST): "
@@ -331,7 +340,10 @@ class AIEngine:
         )
         
         # evaluator personasini ishlatamiz
-        resp = await self.get_analysis(prompt, context_type="evaluator", image_bytes=image_bytes, provider=provider)
+        resp = await self.get_analysis(
+            prompt, context_type="evaluator", image_bytes=image_bytes, provider=provider,
+            rag_query=rag_query,
+        )
         
         # Tasdiqlash mantiqi (stricter & safer): parse_verdict() ga qarang
         return parse_verdict(resp) == "approved", resp

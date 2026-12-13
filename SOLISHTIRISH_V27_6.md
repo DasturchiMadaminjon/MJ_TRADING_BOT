@@ -104,7 +104,7 @@ Belgilar: **D4** = bu to'lqinda v27.6 dan ko'chirildi; **bor** = avvaldan bor ed
 
 | Tekshiruv | Natija |
 |---|---|
-| `pytest tests/` (mening daraxtim + sizning fayllaringiz o'rnida stublar) | 1410 o'tdi, 0 xato (D3 da 1227 edi) |
+| `pytest tests/` (mening daraxtim + sizning fayllaringiz o'rnida stublar) | 1410 o'tdi, 0 xato (D3 da 1227 edi). Sizning `test_ai_key_rotation_tdd.py` va `test_ai_switching.py` fayllaringiz qo'shilganda 1431 o'tdi |
 | `python -m unittest discover -s tests -t .` | 591 test, OK |
 | v27.6 ning O'Z test fayllari (`test_word_plan_compliance.py`, `test_smc_books_compliance.py`) mening daraxtimda | 10/10 o'tdi |
 | Shu fayllar v27.6 ning o'z daraxtida (boshlang'ich holat) | `bot.py` `current_session` ImportError: yig'ishda xato (v27.6 nuqsoni) |

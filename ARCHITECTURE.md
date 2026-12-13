@@ -158,6 +158,7 @@ Har bir yangi funksiya quyidagi qatlamlar orqali o'tadi:
 | 2026-12-13 | D4.5: `utils/telegram.py` dagi MT5 login misoli soxta raqamga almashtirildi (repo public); `tests/test_telegram_examples_fake.py` | Claude |
 | 2026-12-13 | D4.6: dashboard grafigi ramkada kesilmaydi (`.chart-frame img` absolute); SOL/XRP/AVAX `pip_value_per_lot = pip_size` (hajm coin hisobida); `tests/test_dashboard_chart_frame.py`, `tests/test_position_sizer_crypto_units.py` | Claude |
 | 2026-12-13 | D4.7: USD/JPY pip qiymati `1000 / kurs` (`position_sizer.pip_value_per_lot`); `tests/test_position_sizer_jpy.py` | Claude |
+| 2026-12-13 | D4.8: `utils/ai_engine.py` ga `get_analysis(rag_query=)` va `evaluate_trade_signal` da `book_context` bloki + qisqa RAG so'rovi (ishchi fayl eski nusxa edi); `tests/test_ai_book_context.py` yashil | Claude |
 
 ---
 *Titan V27.2 - Barqarorlik, Professionalizm va Yuqori Sifat uchun yaratilgan.*
