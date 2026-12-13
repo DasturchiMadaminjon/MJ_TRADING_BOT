@@ -1,8 +1,13 @@
 import logging, asyncio, aiohttp, json, os, yaml, io
+import html
+import time
+
 from utils.ai_engine import AIEngine
 from utils.database import DatabaseManager
 from utils.mt5_client import MT5Client
+from utils import risk_settings
 from utils.robot_manager import RobotManager
+from utils.telegram_text import split_caption, split_html, to_plain
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +36,7 @@ class TelegramNotifier:
         
         self.db = DatabaseManager()
         self.mt5 = MT5Client(self.db)
+        self.mt5.set_kill_switch_notifier(self._sync_kill_switch_alert)
         self.robots = RobotManager(self.db)
         self._session = None
         self.user_states = {}
@@ -64,35 +70,70 @@ class TelegramNotifier:
                     await self.send(ev)
             except Exception as e:
                 logger.warning(f"MT5 monitor xatosi: {e}")
+            await self._flush_risk_alerts()
             await asyncio.sleep(8)
+
+    async def _flush_risk_alerts(self):
+        """MT5 kill-switch ogohlantirishlarini adminlarga yuboradi.
+
+        MT5Client har ogohlantirishni kun/hafta davomida bir marta navbatga qo'yadi; bu yerda
+        navbat bo'shatiladi (avto-savdo ham, qo'lda savdo ham shu yo'ldan o'tadi).
+        """
+        try:
+            for text in self.mt5.drain_alerts():
+                await self.send(text)
+        except Exception as e:
+            logger.warning(f"Kill-switch ogohlantirishini yuborib bo'lmadi: {e}")
+
+    def _sync_kill_switch_alert(self, msg: str) -> bool:
+        """MT5Client bildirgichi (v27.6): ishlayotgan event loopda xabarni rejalashtiradi.
+
+        Loop yo'q bo'lsa (MT5 chaqiruvi ishchi oqimda) False qaytaradi: matn MT5Client
+        navbatida qoladi va monitor sikli (``_flush_risk_alerts``) yuboradi, ya'ni
+        ogohlantirish yo'qolmaydi.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        tasks = self.__dict__.setdefault("_alert_tasks", set())
+        task = loop.create_task(self.send(msg))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return True
+
+    def _redact(self, value) -> str:
+        """Xato matnidagi bot tokenini yashiradi (Bot API URL'i token'ni o'z ichiga oladi)."""
+        text = str(value)
+        token = getattr(self, "token", None)
+        return text.replace(str(token), "***") if token else text
+
+    @staticmethod
+    def _retry_after(body: str) -> float:
+        """429 javobidagi kutish vaqti (soniya); topilmasa 1, ko'pi bilan 30."""
+        try:
+            wait = float(json.loads(body)["parameters"]["retry_after"])
+        except (ValueError, KeyError, TypeError):
+            wait = 1.0
+        return min(max(wait, 1.0), 30.0)
 
     async def send(self, text: str, cid=None, kb=None):
         if not cid:
             cids = self.admins
         else:
             cids = [cid]
-        
+
         sess = await self.get_session()
         all_success = True
         for c in cids:
-            sent_this = False
-            text_str = str(text)
-            chunks = []
-            while len(text_str) > 4000:
-                split_idx = text_str.rfind('\n\n', 0, 4000)
-                if split_idx == -1:
-                    split_idx = text_str.rfind('\n', 0, 4000)
-                if split_idx == -1:
-                    split_idx = 4000
-                chunks.append(text_str[:split_idx])
-                text_str = text_str[split_idx:].strip()
-            if text_str:
-                chunks.append(text_str)
-                
+            # Teglarni buzmasdan bo'lish (ochiq teg keyingi bo'lakda qayta ochiladi)
+            chunks = split_html(str(text), 4000)
+
             for i, chunk in enumerate(chunks):
+                sent_this = False
                 data = {'chat_id': c, 'text': chunk, 'parse_mode': 'HTML'}
                 if kb and i == 0: data['reply_markup'] = kb
-                
+
                 print(f"[SENDING] To {c}...", flush=True)
                 for attempt in range(3):
                     try:
@@ -101,13 +142,20 @@ class TelegramNotifier:
                                 print(f"[SENT] To {c}", flush=True)
                                 sent_this = True
                                 break
+                            txt = await r.text()
+                            print(f"[SEND FAIL] Chunk {i+1}/{len(chunks)} To {c}. Status {r.status}: {txt}", flush=True)
+                            if r.status in (502, 503, 504):
+                                await asyncio.sleep(1.5)
+                            elif r.status == 429:
+                                await asyncio.sleep(self._retry_after(txt))
+                            elif r.status == 400 and data.get('parse_mode') and "parse entities" in txt.lower():
+                                # HTML buzuq: xabar yo'qolmasin, oddiy matn qilib qayta yuboramiz
+                                data.pop('parse_mode')
+                                data['text'] = to_plain(chunk)
                             else:
-                                txt = await r.text()
-                                print(f"[SEND FAIL] Chunk {i+1}/{len(chunks)} To {c}. Status {r.status}: {txt}", flush=True)
-                                if r.status in (502, 503, 504): await asyncio.sleep(1.5)
-                                else: break
+                                break
                     except Exception as e:
-                        print(f"[SEND ERROR] Attempt {attempt+1}: {e}", flush=True)
+                        print(f"[SEND ERROR] Attempt {attempt+1}: {self._redact(e)}", flush=True)
                         await asyncio.sleep(1)
                 if not sent_this: all_success = False
                 await asyncio.sleep(0.3)
@@ -136,20 +184,26 @@ class TelegramNotifier:
         sess = await self.get_session()
         cids = [cid] if cid else self.admins
         success = True
+        # Rasm sarlavhasi 1024 belgigacha. Sig'magan qismi yo'qolmaydi: alohida xabar bo'ladi.
+        short_caption, rest = split_caption(str(caption), 1024)
         for c in cids:
+            photo_sent = False
             try:
                 data = _aiohttp.FormData()
                 data.add_field('chat_id', str(c))
-                data.add_field('caption', caption[:1024])
+                data.add_field('caption', short_caption)
                 data.add_field('parse_mode', 'HTML')
                 if kb: data.add_field('reply_markup', kb)
                 data.add_field('photo', photo, filename='chart.png', content_type='image/png')
                 async with sess.post(f"{self.base}/sendPhoto", proxy=self.proxy, data=data) as r:
-                    if r.status != 200:
-                        success = await self.send(caption, cid=c, kb=kb)
+                    photo_sent = r.status == 200
             except Exception as e:
-                logger.warning(f"send_photo error: {e}")
-                success = await self.send(caption, cid=c, kb=kb)
+                logger.warning("send_photo error: %s", self._redact(e))
+            if photo_sent:
+                if rest:
+                    success = (await self.send(rest, cid=c)) and success
+            else:
+                success = (await self.send(caption, cid=c, kb=kb)) and success
         return success
 
     async def poll_updates(self, bs):
@@ -204,12 +258,71 @@ class TelegramNotifier:
         ], 'resize_keyboard': True}
         return json.dumps(ikb)
 
+    @staticmethod
+    def _pos_limit_value(raw) -> int:
+        """DB dagi limitni butun songa aylantiradi (buzuq qiymat: standart 1, manfiy: 0)."""
+        try:
+            return max(0, int(float(str(raw).strip().replace(",", "."))))
+        except (TypeError, ValueError, OverflowError):
+            return 1
+
+    @staticmethod
+    def pos_limit_label(raw) -> str:
+        """Instrument limiti yozuvi: '1 ta', '3 ta' yoki 'Cheklovsiz' (0)."""
+        n = TelegramNotifier._pos_limit_value(raw)
+        return "Cheklovsiz" if n == 0 else f"{n} ta"
+
+    @staticmethod
+    def pos_limit_keyboard(raw) -> dict:
+        """1 / 2 / 3 / Cheklovsiz (0) inline tugmalari; joriy tanlov ✅ bilan."""
+        cur = TelegramNotifier._pos_limit_value(raw)
+
+        def btn(n: int, text: str) -> dict:
+            return {'text': ("✅ " if cur == n else "") + text, 'callback_data': f"mt5_poslim:{n}"}
+
+        return {'inline_keyboard': [
+            [btn(1, "1 ta"), btn(2, "2 ta"), btn(3, "3 ta")],
+            [btn(0, "Cheklovsiz (0)")],
+        ]}
+
+    @staticmethod
+    def pct_limit_keyboard(prefix: str, low: int, mid: int, high: int) -> dict:
+        """Haftalik / umumiy DD limiti tugmalari: low / mid / high % va O'chirish (0)."""
+        return {'inline_keyboard': [
+            [{'text': f"🛡 {low}%", 'callback_data': f"{prefix}:{low}"},
+             {'text': f"⚖️ {mid}%", 'callback_data': f"{prefix}:{mid}"}],
+            [{'text': f"🔥 {high}%", 'callback_data': f"{prefix}:{high}"},
+             {'text': "🔴 O'chirish (0%)", 'callback_data': f"{prefix}:0"}],
+        ]}
+
+    def _risk_limit_confirmation(self, alias: str) -> str:
+        """Saqlangan limit haqida tasdiq xabari (qiymat bazadan qayta o'qiladi)."""
+        if alias == "max_pos":
+            current = self.db.get_setting("mt5_max_pos_per_symbol", "1")
+            return f"✅ Instrument limiti belgilandi: <b>{self.pos_limit_label(current)}</b>"
+        key, title = {
+            "weekly_dd": ("mt5_weekly_dd_pct", "Haftalik zarar limiti"),
+            "total_dd": ("mt5_total_dd_pct", "Umumiy Drawdown Kill-Switch"),
+        }[alias]
+        try:
+            val = float(self.db.get_setting(key, "0"))
+        except (TypeError, ValueError):
+            val = 0.0
+        label = "O'chirildi (0%)" if val == 0 else f"-{val:g}%"
+        return f"✅ {title} belgilandi: <b>{label}</b>"
+
     async def _send_mt5_menu(self, uid: str):
         acc = self.mt5.get_account_info()
         auto_on = self.db.get_setting("mt5_auto_trade", "OFF") == "ON"
         auto_btn = "🤖 Avto-Savdo: 🟢 YOQ" if auto_on else "🤖 Avto-Savdo: 🔴 O'CH"
         dd_limit = self.db.get_setting("mt5_daily_dd_pct", "3.0")
         sp_limit = self.db.get_setting("mt5_max_spread_pips", "3.5")
+        pos_lbl = self.pos_limit_label(self.db.get_setting("mt5_max_pos_per_symbol", "1"))
+        wk_dd = self.db.get_setting("mt5_weekly_dd_pct", "6.0")
+        tot_dd = self.db.get_setting("mt5_total_dd_pct", "12.0")
+        d_tp = float(self.db.get_setting("mt5_dollar_tp", "0") or 0)
+        d_sl = float(self.db.get_setting("mt5_dollar_sl", "0") or 0)
+        dtpsl_lbl = f"TP ${d_tp:g} / SL ${d_sl:g}" if (d_tp > 0 or d_sl > 0) else "O'CH (SMC)"
 
         if acc.get("connected"):
             status_text = (
@@ -223,7 +336,10 @@ class TelegramNotifier:
                 f"📊 Joriy P&L: <b>${acc['profit']:+,.2f}</b>\n"
                 f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"🛡 Kunlik Zarar Limiti: <b>-{dd_limit}%</b>\n"
-                f"📏 Maksimal Spread: <b>{sp_limit} pip</b>"
+                f"📏 Maksimal Spread: <b>{sp_limit} pip</b>\n"
+                f"📆 Haftalik Limit: <b>-{wk_dd}%</b> | 🛡 Umumiy DD: <b>-{tot_dd}%</b>\n"
+                f"📊 Instrument limiti: <b>{pos_lbl}</b>\n"
+                f"💵 $ TP / SL: <b>{dtpsl_lbl}</b>"
             )
         else:
             saved_login = self.db.get_setting("mt5_login", "")
@@ -234,11 +350,15 @@ class TelegramNotifier:
                 f"MetaTrader 5 hisobingizni ulash uchun <b>🔑 Login / Parol / Server</b> tugmasini bosing."
             )
 
+        dtpsl_btn = f"💵 $ TP / SL (${d_tp:g}/${d_sl:g})" if (d_tp > 0 or d_sl > 0) else "💵 $ TP / SL (O'CH)"
         ikb = {'keyboard': [
             [{'text': "🔑 Login / Parol / Server"}, {'text': "🔄 Qayta Ulanish"}],
             [{'text': auto_btn}, {'text': "📊 Ochiq Bitimlar"}],
-            [{'text': f"📉 Kunlik Limit ({dd_limit}%)"}, {'text': f"📏 Spread Limiti ({sp_limit})"}],
-            [{'text': "🔌 Hisobdan Uzish"}, {'text': "🔙 Sozlamalarga Qaytish"}]
+            [{'text': f"📉 Kunlik Limit ({dd_limit}%)"}, {'text': f"📆 Haftalik Limit ({wk_dd}%)"}],
+            [{'text': f"🛡 Umumiy DD ({tot_dd}%)"}, {'text': f"📏 Spread Limiti ({sp_limit})"}],
+            [{'text': dtpsl_btn}, {'text': f"📊 Instrument limiti: {pos_lbl}"}],
+            [{'text': "🔌 Hisobdan Uzish"}],
+            [{'text': "🔙 Sozlamalarga Qaytish"}]
         ], 'resize_keyboard': True}
         await self.send(status_text, cid=uid, kb=json.dumps(ikb))
 
@@ -566,13 +686,92 @@ class TelegramNotifier:
         if ikb_inline:
             await self.send("🎛 <b>Robot boshqaruvi:</b>", cid=uid, kb=ikb_inline)
 
+    async def _send_users_list(self, uid: str):
+        users = self.db.get_all_users()
+        if not users:
+            await self.send("👥 Hozircha ro'yxatda hech kim yo'q.", cid=uid)
+            return
+        status_emoji = {'ACTIVE': '✅', 'BLOCKED': '⛔', 'PENDING': '⏳'}
+        lines = ["👥 <b>Foydalanuvchilar Ro'yxati</b>\n"]
+        admin_set = {str(a) for a in self.admins}
+        del_buttons = []
+        for i, u_rec in enumerate(users[:40], 1):
+            u_id = str(u_rec['user_id'])
+            em = status_emoji.get(u_rec['status'], '❓')
+            uname = f"@{u_rec['username']}" if u_rec['username'] else u_rec['first_name'] or "Noma'lum"
+            lines.append(f"{i}. {em} <code>{u_id}</code> — {uname} [{u_rec['status']}]")
+            if u_id not in admin_set:
+                short_lbl = (uname[:14] + "…") if len(uname) > 14 else uname
+                del_buttons.append({'text': f"🗑 {i}. {short_lbl}", 'callback_data': f"um_del:{u_id}"})
+        lines.append(f"\n<i>Jami: {len(users)} ta foydalanuvchi</i>")
+        rows = [del_buttons[j:j+2] for j in range(0, len(del_buttons), 2)]
+        if del_buttons:
+            rows.append([{'text': "🗑 Hammasini O'chirish", 'callback_data': "um_del_all_ask"}])
+        kb = json.dumps({'inline_keyboard': rows}) if rows else None
+        await self.send("\n".join(lines), cid=uid, kb=kb)
+
+    def _load_sub_plans_list(self) -> list:
+        raw = self.db.get_setting("sub_plans_json", "")
+        if raw:
+            try:
+                data = json.loads(raw)
+                if isinstance(data, list):
+                    return data
+            except Exception:
+                pass
+        return [
+            {"code": "1m",   "name": "1 Oy",   "days": 30,  "price": self.db.get_setting("price_1m", "150 000 so'm")},
+            {"code": "3m",   "name": "3 Oy",   "days": 90,  "price": self.db.get_setting("price_3m", "400 000 so'm")},
+            {"code": "1y",   "name": "1 Yil",  "days": 365, "price": self.db.get_setting("price_1y", "1 200 000 so'm")},
+            {"code": "life", "name": "Umrbod", "days": 0,   "price": self.db.get_setting("price_lifetime", "2 500 000 so'm")},
+        ]
+
+    def _save_sub_plans_list(self, plans_list: list) -> None:
+        self.db.set_setting("sub_plans_json", json.dumps(plans_list, ensure_ascii=False))
+
     def _get_sub_plans(self) -> dict:
-        return {
-            "1m":   {"name": "1 Oy",   "days": 30,  "price": self.db.get_setting("price_1m", "150 000 so'm")},
-            "3m":   {"name": "3 Oy",   "days": 90,  "price": self.db.get_setting("price_3m", "400 000 so'm")},
-            "1y":   {"name": "1 Yil",  "days": 365, "price": self.db.get_setting("price_1y", "1 200 000 so'm")},
-            "life": {"name": "Umrbod", "days": 0,   "price": self.db.get_setting("price_lifetime", "2 500 000 so'm")},
-        }
+        return {pl["code"]: pl for pl in self._load_sub_plans_list() if pl.get("code")}
+
+    async def _send_sub_admin_settings(self, uid: str):
+        card = self.db.get_setting("sub_card_number", "") or "Kiritilmagan"
+        owner = self.db.get_setting("sub_card_owner", "") or "Kiritilmagan"
+        a_link = self.db.get_setting("admin_link", "@Madaminjon01")
+        a_mail = self.db.get_setting("admin_email", "Madaminjonjorayev09@gmail.com")
+        plans_list = self._load_sub_plans_list()
+
+        plan_lines = []
+        plan_rows = []
+        for idx, pl in enumerate(plans_list, 1):
+            d_txt = "Umrbod" if int(pl.get("days", 0)) <= 0 else f"{pl['days']} kun"
+            plan_lines.append(f"{idx}. <b>{pl['name']}</b> ({d_txt}) — {pl['price']}")
+            plan_rows.append([
+                {'text': f"✏️ {pl['name']}", 'callback_data': f"sub_plan_edit:{pl['code']}"},
+                {'text': f"🗑 {pl['name']}", 'callback_data': f"sub_plan_del:{pl['code']}"},
+            ])
+        if not plan_lines:
+            plan_lines.append("<i>Tariflar yo'q.</i>")
+
+        msg = (
+            "💳 <b>OBUNA SOZLAMALARI (ADMIN)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"💳 Karta: <code>{card}</code>\n"
+            f"👤 Karta egasi: <b>{owner}</b>\n"
+            f"🔗 Admin: {a_link} | ✉️ <code>{a_mail}</code>\n\n"
+            "📦 <b>Tariflar:</b>\n" + "\n".join(plan_lines) + "\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Tahrirlash, o'chirish yoki yangi tarif qo'shish uchun tanlang:"
+        )
+        rows = [
+            [{'text': "💳 Karta Raqami", 'callback_data': "sub_cfg:sub_card_number"},
+             {'text': "👤 Karta Egasi", 'callback_data': "sub_cfg:sub_card_owner"}],
+            [{'text': "🗑 Kartani O'chirish", 'callback_data': "sub_cfg:del_card"}],
+            [{'text': "🔗 Admin Link", 'callback_data': "sub_cfg:admin_link"},
+             {'text': "✉️ Admin Email", 'callback_data': "sub_cfg:admin_email"}],
+            [{'text': "➕ Yangi Tarif Qo'shish", 'callback_data': "sub_plan_add"}],
+        ] + plan_rows
+        if not plans_list:
+            rows.append([{'text': "🔄 Standart Tariflarni Tiklash", 'callback_data': "sub_plan_reset"}])
+        await self.send(msg, cid=uid, kb=json.dumps({'inline_keyboard': rows}))
 
     def _sub_contact_row(self) -> list:
         admin_uname = self.db.get_setting("admin_link", "@Madaminjon01").lstrip("@").strip() or "Madaminjon01"
@@ -582,29 +781,29 @@ class TelegramNotifier:
         ]
 
     async def _send_subscription_menu(self, uid: str):
-        plans = self._get_sub_plans()
-        card = self.db.get_setting("sub_card_number", "Admin bilan bog'laning")
+        plans_list = self._load_sub_plans_list()
+        card = self.db.get_setting("sub_card_number", "") or "Admin bilan bog'laning"
         owner = self.db.get_setting("sub_card_owner", "")
         admin_uname = self.db.get_setting("admin_link", "@Madaminjon01").lstrip("@").strip() or "Madaminjon01"
         admin_email = self.db.get_setting("admin_email", "Madaminjonjorayev09@gmail.com")
         card_line = f"💳 Karta: <code>{card}</code>" + (f" ({owner})" if owner else "")
+
+        plan_bullets = "\n".join([f"• <b>{pl['name']}</b> — {pl['price']}" for pl in plans_list]) or "• Hozircha tariflar yo'q"
         text = (
             "💎 <b>MJ TRADING BOT — OBUNA TARIFLARI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "Botdan to'liq foydalanish va signallarni olish uchun obuna tarifini tanlang:\n\n"
-            f"• <b>1 Oy</b> — {plans['1m']['price']}\n"
-            f"• <b>3 Oy</b> — {plans['3m']['price']}\n"
-            f"• <b>1 Yil</b> — {plans['1y']['price']}\n"
-            f"• <b>Umrbod</b> — {plans['life']['price']}\n\n"
+            f"{plan_bullets}\n\n"
             f"{card_line}\n\n"
             "<i>Tarifni tanlab to'lov chekini (skrinshot) yuboring. "
             f"Agar botdan javob kelmasa, @{admin_uname} yoki {admin_email} ga murojaat qiling.</i>"
         )
-        ikb = {'inline_keyboard': [
-            [{'text': f"1 Oy ({plans['1m']['price']})", 'callback_data': "sub_plan:1m"},
-             {'text': f"3 Oy ({plans['3m']['price']})", 'callback_data': "sub_plan:3m"}],
-            [{'text': f"1 Yil ({plans['1y']['price']})", 'callback_data': "sub_plan:1y"},
-             {'text': f"Umrbod ({plans['life']['price']})", 'callback_data': "sub_plan:life"}],
+        plan_btns = [
+            {'text': f"{pl['name']} ({pl['price']})", 'callback_data': f"sub_plan:{pl['code']}"}
+            for pl in plans_list
+        ]
+        plan_rows = [plan_btns[i:i+2] for i in range(0, len(plan_btns), 2)]
+        ikb = {'inline_keyboard': plan_rows + [
             [{'text': "📸 Chek Yuborish", 'callback_data': "sub_send_receipt"}],
             self._sub_contact_row(),
         ]}
@@ -664,6 +863,19 @@ class TelegramNotifier:
                 if user_status == 'BLOCKED':
                     admin_link = self.db.get_setting("admin_link", "@Madaminjon01")
                     admin_email = self.db.get_setting("admin_email", "Madaminjonjorayev09@gmail.com")
+                    if cb and cb.get('data') == 'sub_contact_email':
+                        try:
+                            await sess.post(f"{self.base}/answerCallbackQuery", proxy=self.proxy, json={"callback_query_id": cb['id']}, timeout=5)
+                        except Exception:
+                            pass
+                        await self.send(
+                            f"📩 <b>Admin bilan bog'lanish:</b>\n\n"
+                            f"• Telegram: {admin_link}\n"
+                            f"• Email: <code>{admin_email}</code>\n\n"
+                            f"<i>Savolingiz yoki murojaatingizni shu manzillarga yuborishingiz mumkin.</i>",
+                            cid=uid
+                        )
+                        return off
                     extra_text = self.db.get_setting("blocked_message_extra", "")
                     deny_msg = (
                         "⛔ <b>Sizning hisobingiz bloklangan.</b>\n\n"
@@ -790,6 +1002,173 @@ class TelegramNotifier:
             try: await sess.post(f"{self.base}/answerCallbackQuery", proxy=self.proxy, json={'callback_query_id': cb['id']}, timeout=5)
             except: pass
 
+            if d == "sub_plan_add" and is_admin:
+                self.user_states[uid] = "wait_sub_plan_add"
+                await self.send(
+                    "➕ <b>Yangi tarif qo'shish</b>\n\n"
+                    "Quyidagi formatda yozing: <code>Nomi | Kunlar soni | Narxi</code>\n"
+                    "Masalan: <code>6 Oy | 180 | 700 000 so'm</code>\n"
+                    "<i>(Umrbod uchun kunlar sonini 0 yozing; bekor qilish uchun /cancel)</i>",
+                    cid=uid
+                )
+                return off
+
+            elif d.startswith("sub_plan_edit:") and is_admin:
+                code = d.replace("sub_plan_edit:", "").strip()
+                pl = self._get_sub_plans().get(code)
+                if not pl:
+                    await self.send("❌ Tarif topilmadi.", cid=uid)
+                    return off
+                self.temp_data[uid] = {"edit_plan_code": code}
+                self.user_states[uid] = "wait_sub_plan_edit"
+                await self.send(
+                    f"✏️ <b>Tarifni tahrirlash: {pl['name']}</b>\n"
+                    f"Hozirgi: <code>{pl['name']} | {pl['days']} | {pl['price']}</code>\n\n"
+                    f"Yangi ma'lumotni <code>Nomi | Kunlar | Narxi</code> formatida yozing\n"
+                    f"(yoki faqat yangi narxni yozing, masalan: <code>200 000 so'm</code>):",
+                    cid=uid
+                )
+                return off
+
+            elif d.startswith("sub_plan_del:") and is_admin:
+                code = d.replace("sub_plan_del:", "").strip()
+                plans_list = self._load_sub_plans_list()
+                new_list = [pl for pl in plans_list if pl.get("code") != code]
+                self._save_sub_plans_list(new_list)
+                await self.send("🗑 Tarif o'chirildi.", cid=uid)
+                await self._send_sub_admin_settings(uid)
+                return off
+
+            elif d == "sub_plan_reset" and is_admin:
+                self.db.set_setting("sub_plans_json", "")
+                await self.send("🔄 Standart tariflar tiklandi.", cid=uid)
+                await self._send_sub_admin_settings(uid)
+                return off
+
+            elif d.startswith("sub_cfg:") and is_admin:
+                key = d.replace("sub_cfg:", "").strip()
+                if key == "del_card":
+                    self.db.set_setting("sub_card_number", "")
+                    self.db.set_setting("sub_card_owner", "")
+                    await self.send("🗑 Karta raqami va egasi o'chirildi.", cid=uid)
+                    await self._send_sub_admin_settings(uid)
+                    return off
+                labels = {
+                    "sub_card_number": "Yangi karta raqamini kiriting (masalan: <code>8600 1234 5678 9012</code>):",
+                    "sub_card_owner": "Karta egasining ism-familiyasini kiriting:",
+                    "price_1m": "1 Oylik tarif narxini kiriting (masalan: <code>150 000 so'm</code>):",
+                    "price_3m": "3 Oylik tarif narxini kiriting (masalan: <code>400 000 so'm</code>):",
+                    "price_1y": "1 Yillik tarif narxini kiriting (masalan: <code>1 200 000 so'm</code>):",
+                    "price_lifetime": "Umrbod tarif narxini kiriting (masalan: <code>2 500 000 so'm</code>):",
+                    "admin_link": "Admin Telegram username ni kiriting (masalan: <code>@Madaminjon01</code>):",
+                    "admin_email": "Admin Email manzilini kiriting:",
+                }
+                self.temp_data[uid] = {"sub_cfg_key": key}
+                self.user_states[uid] = "wait_sub_cfg"
+                await self.send(labels.get(key, "Yangi qiymatni kiriting:") + "\n<i>(Bekor qilish uchun /cancel yozing)</i>", cid=uid)
+                return off
+
+            elif d.startswith("mt5_poslim:") and is_admin:
+                raw_limit = d.split(":", 1)[1]
+                ok_lim, msg_lim = risk_settings.set_value(self.db, "max_pos_per_symbol", raw_limit)
+                if ok_lim:
+                    await self.send(
+                        f"✅ Instrument limiti: <b>{self.pos_limit_label(raw_limit)}</b>\n"
+                        f"<i>Bitta instrument + yo'nalishda shuncha ochiq pozitsiyadan keyin yangi kirish bloklanadi.</i>",
+                        cid=uid
+                    )
+                    await self._send_mt5_menu(uid)
+                else:
+                    await self.send(f"❌ {html.escape(msg_lim)}", cid=uid)
+                return off
+
+            elif d.startswith(("mt5_wk_dd:", "mt5_tot_dd:", "mt5_max_pos:")) and is_admin:
+                prefix_lim, raw_lim = d.split(":", 1)
+                alias_lim = {
+                    "mt5_wk_dd": "weekly_dd", "mt5_tot_dd": "total_dd", "mt5_max_pos": "max_pos",
+                }[prefix_lim]
+                ok_lim, msg_lim = risk_settings.set_value(self.db, alias_lim, raw_lim)
+                if ok_lim:
+                    await self.send(self._risk_limit_confirmation(alias_lim), cid=uid)
+                    await self._send_mt5_menu(uid)
+                else:
+                    await self.send(f"❌ {html.escape(msg_lim)}", cid=uid)
+                return off
+
+            elif d.startswith("mt5_dtpsl:") and is_admin:
+                try:
+                    _, tp_s, sl_s = d.split(":")
+                    tp_v, sl_v = float(tp_s), float(sl_s)
+                    self.db.set_setting("mt5_dollar_tp", str(tp_v))
+                    self.db.set_setting("mt5_dollar_sl", str(sl_v))
+                    if tp_v == 0 and sl_v == 0:
+                        await self.send("🔴 Dollar bo'yicha TP/SL o'chirildi (odatiy SMC TP/SL ishlaydi).", cid=uid)
+                    else:
+                        await self.send(f"✅ Dollar bo'yicha sozlandi: <b>TP ${tp_v:g} | SL ${sl_v:g}</b>", cid=uid)
+                    await self._send_mt5_menu(uid)
+                except Exception as e:
+                    await self.send(f"❌ Xato: {e}", cid=uid)
+                return off
+
+            elif d == "mt5_dtpsl_custom" and is_admin:
+                self.user_states[uid] = "wait_mt5_dtpsl"
+                await self.send(
+                    "✍️ <b>TP</b> va <b>SL</b> summasini dollarda bo'sh joy bilan yozing:\n"
+                    "Masalan: <code>2 1</code> (TP $2, SL $1) yoki <code>2 0</code> (faqat TP $2)\n"
+                    "<i>(O'chirish uchun 0 0 yozing)</i>",
+                    cid=uid
+                )
+                return off
+
+
+            if d.startswith("um_del:") and is_admin:
+                target_uid = d.replace("um_del:", "").strip()
+                if target_uid in {str(a) for a in self.admins}:
+                    await self.send("⚠️ Admin hisobini o'chirib bo'lmaydi.", cid=uid)
+                    return off
+                self.db.delete_user(target_uid)
+                self.user_states.pop(target_uid, None)
+                self.temp_data.pop(target_uid, None)
+                await self.send(
+                    f"🗑 Foydalanuvchi <code>{target_uid}</code> o'chirildi.\n"
+                    f"<i>Qayta /start bossa, obuna tizimiga yangidan kiradi.</i>",
+                    cid=uid
+                )
+                await self._send_users_list(uid)
+                return off
+
+            elif d == "um_del_all_ask" and is_admin:
+                kb_conf = json.dumps({'inline_keyboard': [[
+                    {'text': "✅ Ha, Hammasini O'chirish", 'callback_data': "um_del_all_confirm"},
+                    {'text': "❌ Bekor Qilish", 'callback_data': "um_del_cancel"},
+                ]]})
+                await self.send(
+                    "⚠️ <b>Diqqat!</b> Adminlardan tashqari <b>barcha foydalanuvchilar</b> ro'yxatdan o'chiriladi.\n"
+                    "O'chirilganlar qayta /start bossa, obuna tizimiga yangidan kiradi. Tasdiqlaysizmi?",
+                    cid=uid, kb=kb_conf
+                )
+                return off
+
+            elif d == "um_del_all_confirm" and is_admin:
+                admin_set = {str(a) for a in self.admins}
+                deleted_cnt = self.db.delete_all_users(exclude_ids=list(admin_set))
+                for k in list(self.user_states.keys()):
+                    if str(k) not in admin_set:
+                        self.user_states.pop(k, None)
+                for k in list(self.temp_data.keys()):
+                    if str(k) not in admin_set:
+                        self.temp_data.pop(k, None)
+                await self.send(
+                    f"🗑 Jami <b>{deleted_cnt} ta</b> foydalanuvchi o'chirildi.\n"
+                    f"<i>Qayta /start bosganlar obuna tizimiga yangidan kiradi.</i>",
+                    cid=uid
+                )
+                return off
+
+            elif d == "um_del_cancel" and is_admin:
+                await self._send_users_list(uid)
+                return off
+
             # ── OBUNA TARIFLARI VA ADMIN TASDIQLASH ──
             if d.startswith("sub_plan:"):
                 code = d.replace("sub_plan:", "")
@@ -823,7 +1202,9 @@ class TelegramNotifier:
 
             elif d == "sub_send_receipt":
                 if not self.temp_data.get(uid, {}).get("sub_plan_code"):
-                    self.temp_data[uid] = {"sub_plan_code": "1m"}
+                    plans = self._get_sub_plans()
+                    first_code = next(iter(plans), "1m")
+                    self.temp_data[uid] = {"sub_plan_code": first_code}
                 self.user_states[uid] = "wait_sub_receipt"
                 await self.send(
                     "📸 To'lov chekining <b>skrinshotini</b> shu chatga yuboring.\n"
@@ -905,7 +1286,8 @@ class TelegramNotifier:
                 results = self.mt5.open_trade_all_accounts(
                     sig_data["symbol"], sig_data["direction"],
                     None if risk_pct else sig_data["lot"], sig_data["sl"], target_tp,
-                    comment="Titan 1-Click", risk_perc=risk_pct
+                    comment="Titan 1-Click", risk_perc=risk_pct,
+                    check_duplicates=True
                 )
                 ok_lines = []
                 err_lines = []
@@ -916,7 +1298,8 @@ class TelegramNotifier:
                         if res.get("is_active", True):
                             self.db.add_mt5_trade(
                                 res["ticket"], sig_data["symbol"], sig_data["direction"],
-                                res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
+                                res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"],
+                                login=res.get("login")
                             )
                         else:
                             untracked = True
@@ -929,6 +1312,7 @@ class TelegramNotifier:
                 if untracked:
                     summary_msg += "\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi."
                 await self.send(summary_msg, cid=uid)
+                await self._flush_risk_alerts()
                 return off
 
             elif d.startswith("rob_start:") and is_admin:
@@ -1124,7 +1508,7 @@ class TelegramNotifier:
                 ticket = int(d.replace("mt5_close:", ""))
                 ok, msg = self.mt5.close_position(ticket)
                 if ok:
-                    self.db.delete_mt5_trade(ticket)
+                    self.db.delete_mt5_trade(ticket, login=self.mt5.connected_login())
                 await self.send(f"{'✅' if ok else '❌'} {msg}", cid=uid)
                 return off
 
@@ -1627,7 +2011,7 @@ class TelegramNotifier:
             # ── MT5 FSM (Login -> Parol -> Server, Kunlik Limit, Spread Limit) ──
             if t in ("/cancel", "bekor") and current_state in {
                 "wait_mt5_login", "wait_mt5_password", "wait_mt5_server",
-                "wait_mt5_dd", "wait_mt5_spread",
+                "wait_mt5_dd", "wait_mt5_spread", "wait_mt5_dtpsl", "wait_sub_cfg", "wait_sub_plan_add", "wait_sub_plan_edit",
                 "wait_whitelist_uid", "wait_block_uid", "wait_admin_link", "wait_extra_text", "wait_tg_api_id", "wait_tg_api_hash", "wait_tg_phone", "wait_tg_code", "wait_tg_2fa", "wait_tg_ch_ref", "wait_tg_ch_query"
             }:
                 self.user_states.pop(uid, None)
@@ -1654,7 +2038,7 @@ class TelegramNotifier:
                     )
                     return off
                 code = self.temp_data.get(uid, {}).get("sub_plan_code", "1m")
-                pl = self._get_sub_plans().get(code, self._get_sub_plans()["1m"])
+                plans_map = self._get_sub_plans(); pl = plans_map.get(code) or next(iter(plans_map.values()), {"name": "1 Oy", "days": 30, "price": "150 000 so'm"})
                 u_from = m.get('from', {})
                 uname = u_from.get('username', '')
                 fname = u_from.get('first_name', '') or "Mijoz"
@@ -1721,7 +2105,7 @@ class TelegramNotifier:
 
             if current_state == "wait_mt5_login" and is_admin and t:
                 if not t.strip().isdigit():
-                    await self.send("❌ Login faqat raqamlardan iborat bo'lishi kerak (masalan: <code>337358492</code>):", cid=uid)
+                    await self.send("❌ Login faqat raqamlardan iborat bo'lishi kerak (masalan: <code>12345678</code>):", cid=uid)
                     return off
                 self.temp_data[uid] = {"mt5_login": int(t.strip())}
                 self.user_states[uid] = "wait_mt5_password"
@@ -1792,6 +2176,79 @@ class TelegramNotifier:
                     await self._send_mt5_menu(uid)
                 except ValueError:
                     await self.send("❌ Musbat son kiriting (masalan: <code>3.5</code>):", cid=uid)
+                return off
+
+            if current_state == "wait_mt5_dtpsl" and is_admin and t:
+                try:
+                    parts = t.strip().replace(",", ".").split()
+                    if len(parts) == 1:
+                        tp_v, sl_v = float(parts[0]), 0.0
+                    elif len(parts) >= 2:
+                        tp_v, sl_v = float(parts[0]), float(parts[1])
+                    else:
+                        raise ValueError
+                    if tp_v < 0 or sl_v < 0 or tp_v > 10000 or sl_v > 10000:
+                        raise ValueError
+                    self.db.set_setting("mt5_dollar_tp", str(tp_v))
+                    self.db.set_setting("mt5_dollar_sl", str(sl_v))
+                    self.user_states.pop(uid, None)
+                    if tp_v == 0 and sl_v == 0:
+                        await self.send("🔴 Dollar bo'yicha TP/SL o'chirildi (SMC TP/SL ishlaydi).", cid=uid)
+                    else:
+                        await self.send(f"✅ Dollar bo'yicha saqlandi: <b>TP ${tp_v:g} | SL ${sl_v:g}</b>", cid=uid)
+                    await self._send_mt5_menu(uid)
+                except ValueError:
+                    await self.send("❌ Noto'g'ri format. Masalan: <code>2 1</code> (TP $2, SL $1) yoki <code>0 0</code>:", cid=uid)
+                return off
+
+            if current_state == "wait_sub_plan_add" and is_admin and t:
+                parts = [x.strip() for x in t.split("|")]
+                if len(parts) < 3 or not parts[1].isdigit():
+                    await self.send("❌ Format: <code>Nomi | Kunlar | Narxi</code>\nMasalan: <code>6 Oy | 180 | 700 000 so'm</code>", cid=uid)
+                    return off
+                p_name, p_days, p_price = parts[0], int(parts[1]), parts[2]
+                plans_list = self._load_sub_plans_list()
+                new_code = f"p_{int(time.time())}"
+                plans_list.append({"code": new_code, "name": p_name, "days": p_days, "price": p_price})
+                self._save_sub_plans_list(plans_list)
+                self.user_states.pop(uid, None)
+                await self.send(f"✅ Yangi tarif qo'shildi: <b>{p_name}</b> ({p_days} kun — {p_price})", cid=uid)
+                await self._send_sub_admin_settings(uid)
+                return off
+
+            if current_state == "wait_sub_plan_edit" and is_admin and t:
+                code = self.temp_data.get(uid, {}).get("edit_plan_code")
+                plans_list = self._load_sub_plans_list()
+                target = next((pl for pl in plans_list if pl.get("code") == code), None)
+                if not target:
+                    self.user_states.pop(uid, None)
+                    await self.send("❌ Tarif topilmadi.", cid=uid)
+                    return off
+                parts = [x.strip() for x in t.split("|")]
+                if len(parts) == 1:
+                    target["price"] = parts[0]
+                elif len(parts) >= 3 and parts[1].isdigit():
+                    target["name"] = parts[0]
+                    target["days"] = int(parts[1])
+                    target["price"] = parts[2]
+                else:
+                    await self.send("❌ Format: <code>Nomi | Kunlar | Narxi</code> yoki faqat yangi narxni yozing.", cid=uid)
+                    return off
+                self._save_sub_plans_list(plans_list)
+                self.user_states.pop(uid, None)
+                self.temp_data.pop(uid, None)
+                await self.send(f"✅ Tarif yangilandi: <b>{target['name']}</b> — {target['price']}", cid=uid)
+                await self._send_sub_admin_settings(uid)
+                return off
+
+            if current_state == "wait_sub_cfg" and is_admin and t:
+                cfg_key = self.temp_data.get(uid, {}).get("sub_cfg_key")
+                if cfg_key:
+                    self.db.set_setting(cfg_key, t.strip())
+                    self.user_states.pop(uid, None)
+                    self.temp_data.pop(uid, None)
+                    await self.send(f"✅ Saqlandi: <b>{t.strip()}</b>", cid=uid)
+                    await self._send_sub_admin_settings(uid)
                 return off
 
             if current_state == "wait_whitelist_uid" and is_admin and t:
@@ -2212,6 +2669,34 @@ class TelegramNotifier:
                 )
                 await self._send_mt5_menu(uid)
 
+            elif "Haftalik Limit" in t and is_admin:
+                cur_wk = self.db.get_setting("mt5_weekly_dd_pct", "6.0")
+                await self.send(
+                    f"📆 <b>Haftalik zarar limiti (Kill-Switch)</b>\nJoriy limit: <b>-{cur_wk}%</b>\n\n"
+                    f"Dushanba 00:00 UTC dan beri yopiq + ochiq zarar shu foizga yetsa yangi savdo "
+                    f"to'xtaydi (0 = o'chiq). Tanlang:",
+                    cid=uid, kb=json.dumps(self.pct_limit_keyboard("mt5_wk_dd", 6, 10, 15))
+                )
+
+            elif "Umumiy DD" in t and is_admin:
+                cur_tot = self.db.get_setting("mt5_total_dd_pct", "12.0")
+                await self.send(
+                    f"🛡 <b>Umumiy Drawdown Kill-Switch</b>\nJoriy limit: <b>-{cur_tot}%</b>\n\n"
+                    f"Pik equity dan shuncha tushsa kill-switch yoqiladi va equity tiklansa ham yoniq "
+                    f"qoladi (0 = o'chiq). Tanlang:",
+                    cid=uid, kb=json.dumps(self.pct_limit_keyboard("mt5_tot_dd", 10, 12, 20))
+                )
+
+            elif "Instrument limiti" in t and is_admin:
+                cur_lim = self.db.get_setting("mt5_max_pos_per_symbol", "1")
+                await self.send(
+                    f"📊 <b>Instrument limiti</b>\nJoriy holat: <b>{self.pos_limit_label(cur_lim)}</b>\n\n"
+                    f"Bitta instrument va bitta yo'nalishda (masalan EUR/USD BUY) bir vaqtda nechta ochiq "
+                    f"pozitsiya bo'lishi mumkin? Limitga yetilsa, yangi kirish bloklanadi "
+                    f"(har bir MT5 hisob alohida tekshiriladi). Tanlang:",
+                    cid=uid, kb=json.dumps(self.pos_limit_keyboard(cur_lim))
+                )
+
             elif "Kunlik Limit" in t and is_admin:
                 self.user_states[uid] = "wait_mt5_dd"
                 await self.send("📉 Maksimal kunlik zarar limitini % da kiriting (masalan: <code>3.0</code>):", cid=uid)
@@ -2220,8 +2705,29 @@ class TelegramNotifier:
                 self.user_states[uid] = "wait_mt5_spread"
                 await self.send("📏 Maksimal ruxsat etilgan spreadni pip da kiriting (masalan: <code>3.5</code>):", cid=uid)
 
+            elif "$ TP / SL" in t and is_admin:
+                d_tp = float(self.db.get_setting("mt5_dollar_tp", "0") or 0)
+                d_sl = float(self.db.get_setting("mt5_dollar_sl", "0") or 0)
+                cur_lbl = f"TP ${d_tp:g} / SL ${d_sl:g}" if (d_tp > 0 or d_sl > 0) else "O'CH (SMC TP/SL)"
+                ikb_d = {'inline_keyboard': [
+                    [{'text': "💵 TP $1 / SL $1", 'callback_data': "mt5_dtpsl:1:1"},
+                     {'text': "💵 TP $2 / SL $1", 'callback_data': "mt5_dtpsl:2:1"}],
+                    [{'text': "💵 TP $2 / SL $2", 'callback_data': "mt5_dtpsl:2:2"},
+                     {'text': "💵 TP $3 / SL $1.5", 'callback_data': "mt5_dtpsl:3:1.5"}],
+                    [{'text': "✍️ Boshqa Summa Yozish", 'callback_data': "mt5_dtpsl_custom"}],
+                    [{'text': "🔴 O'chirish (SMC TP/SL)", 'callback_data': "mt5_dtpsl:0:0"}],
+                ]}
+                await self.send(
+                    f"💵 <b>Dollar bo'yicha TP / SL</b>\nJoriy holat: <b>{cur_lbl}</b>\n\n"
+                    f"Har bir yangi bitim uchun maqsadli foyda (TP) va zarar (SL) ni tanlang:",
+                    cid=uid, kb=json.dumps(ikb_d)
+                )
+
             elif "Ochiq Bitimlar" in t and is_admin:
                 await self._send_open_positions(uid)
+
+            elif "Obuna Sozlamalari" in t and is_admin:
+                await self._send_sub_admin_settings(uid)
 
             elif ("Sozlamalar" in t or "Sozlamalarga Qaytish" in t) and is_admin:
                 await self.send("⚙️ <b>Bot Sozlamalari:</b>", cid=uid, kb=self._settings_kb(bs))
@@ -2230,7 +2736,7 @@ class TelegramNotifier:
                 cur_mode = self.db.get_setting("access_mode", "PUBLIC")
                 mode_emoji = "🔓" if cur_mode == "PUBLIC" else "🔒"
                 ikb = {'keyboard': [
-                    [{'text': "👥 A'zolar Ro'yxati"}],
+                    [{'text': "👥 A'zolar Ro'yxati"}, {'text': "💳 Obuna Sozlamalari"}],
                     [{'text': "🔓 Hammaga Ochiq (PUBLIC)"}, {'text': "🔒 Tanlanganlarga (RESTRICTED)"}],
                     [{'text': "➕ Ruxsat Berish"}, {'text': "⛔ Bloklash"}],
                     [{'text': "🔗 Havolani O'zgartirish"}, {'text': "✍️ Matnni Tahrirlash"}],
@@ -2243,18 +2749,7 @@ class TelegramNotifier:
                 )
 
             elif "zolar Ro" in t and is_admin:
-                users = self.db.get_all_users()
-                if not users:
-                    await self.send("👥 Hozircha ro'yxatda hech kim yo'q.", cid=uid)
-                else:
-                    status_emoji = {'ACTIVE': '✅', 'BLOCKED': '⛔', 'PENDING': '⏳'}
-                    lines = ["👥 <b>Foydalanuvchilar Ro'yxati</b>\n"]
-                    for i, u_rec in enumerate(users[:40], 1):
-                        em = status_emoji.get(u_rec['status'], '❓')
-                        uname = f"@{u_rec['username']}" if u_rec['username'] else u_rec['first_name'] or "Noma'lum"
-                        lines.append(f"{i}. {em} <code>{u_rec['user_id']}</code> — {uname} [{u_rec['status']}]")
-                    lines.append(f"\n<i>Jami: {len(users)} ta foydalanuvchi</i>")
-                    await self.send("\n".join(lines), cid=uid)
+                await self._send_users_list(uid)
 
             elif "Hammaga Ochiq" in t and is_admin:
                 self.db.set_setting("access_mode", "PUBLIC")
@@ -2344,14 +2839,27 @@ class TelegramNotifier:
                     b = acc["balance"] if acc.get("connected") else bs.get('terminal', {}).get('balance', 0)
                     streak = bs.get('loss_streak', 0)
                 dd_line = ""
+                ks_blocked = False
                 if acc.get("connected"):
-                    _, _, dd_st = self.mt5.check_daily_drawdown()
-                    dd_line = f"📅 Bugungi P&L: <b>${dd_st.get('total_day_pnl', 0):+,.2f}</b> (DD: {dd_st.get('dd_pct', 0)}% / -{dd_st.get('limit_pct', 3)}%)\n"
+                    d_ok, _, dd_st = self.mt5.check_daily_drawdown()
+                    w_ok, _, wk_st = self.mt5.check_weekly_drawdown()
+                    t_ok, _, tot_st = self.mt5.check_total_drawdown()
+                    ks_blocked = not (d_ok and w_ok and t_ok)
+                    wk_pnl = float(wk_st.get('closed_pnl', 0) or 0) + float(wk_st.get('floating_pnl', 0) or 0)
+                    wk_lim = wk_st.get('limit_pct', 6)
+                    tot_lim = tot_st.get('limit_pct', 12)
+                    dd_line = (
+                        f"📅 Bugungi P&L: <b>${dd_st.get('total_day_pnl', 0):+,.2f}</b> (DD: {dd_st.get('dd_pct', 0)}% / -{dd_st.get('limit_pct', 3)}%)\n"
+                        f"📆 Haftalik P&L: <b>${wk_pnl:+,.2f}</b> (zarar: {wk_st.get('dd_pct', 0)}% / " + (f"limit -{wk_lim}%)\n" if wk_lim else "limit o'chiq)\n") +
+                        f"🛡 Umumiy DD: <b>-{tot_st.get('dd_pct', 0)}%</b> (" + (f"limit -{tot_lim}%)\n" if tot_lim else "limit o'chiq)\n")
+                    )
                 msg = (f"⚖️ <b>JORIY RISK HOLATI:</b>\n\n"
                        f"💰 Balans: <b>${b:,.2f}</b>\n"
                        f"{dd_line}"
                        f"📉 Ketma-ket Zararlar: <b>{streak}</b>\n")
-                if streak >= 3:
+                if ks_blocked:
+                    msg += "\n🚨 <b>DIQQAT! Kill-switch faol: risk limiti yetgan, yangi savdo bloklangan!</b>"
+                elif streak >= 3:
                     msg += "\n⚠️ <b>DIQQAT! Katta ketma-ket zarar! Riskni kamaytiring.</b>"
                 else:
                     msg += "\n✅ <b>Holat barqaror. Risk menejmenti nazoratda.</b>"

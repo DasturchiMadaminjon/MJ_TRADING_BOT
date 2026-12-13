@@ -1,11 +1,6 @@
-import os, asyncio, threading, logging, yaml, warnings, json, sys, time
+import os, asyncio, threading, logging, yaml, warnings, json, time
 
-# ✅ CCXT Marshmallow xatosini to'g'irlash (Windows Bug Fix)
-try:
-    import marshmallow
-    sys.modules['ccxt.marshmallow'] = marshmallow
-except ImportError:
-    pass
+import pandas as pd
 
 from datetime import datetime, timezone, timedelta
 from core.genetic_optimizer import GeneticStrategyOptimizer
@@ -20,6 +15,26 @@ from core.manager import TradeManager
 from utils.news import NewsWatcher
 from utils.rag_engine import RAGEngine
 from utils.web_search import web_search
+from utils.signal_gate import SignalGate
+from utils import webhook_queue
+from utils.webhook_guard import validate_signal, is_stale, WebhookError
+from utils.ai_engine import parse_verdict
+from utils.optimizer_guard import decide_min_quality, update_yaml_key
+from utils.outcome import bars_needed, bars_since, evaluate_outcome
+from utils.sessions import session_verdict, classify_session
+from utils.shadow_journal import ShadowJournal, WIN as SHADOW_WIN, LOSS as SHADOW_LOSS, dashboard_summary
+from utils import chart_store
+from utils.discipline import (
+    daily_lock_verdict, correlation_verdict, open_exposures, correlation_window_hours,
+)
+from utils.checklist import due_reminder, pre_session_text, ai_book_context
+from utils.psychology_guard import (
+    psychology_settings, psychology_verdict, loss_streak_from_rows, daily_trade_count,
+    chasing_atr,
+)
+from utils.smc_fibo_patterns import calc_fibo_engulfing_levels
+from core.smc_tools import atr_value
+from utils.risk_policy import apply_risk_policy
 
 warnings.filterwarnings("ignore")
 logging.basicConfig(level=logging.INFO)
@@ -52,6 +67,10 @@ class GeminiBot:
         if len(self.api_keys) == 0:
             print("[WARNING] Hech qanday API kalit topilmadi! .env faylini tekshiring.")
         
+        # Kitob: bitta savdoga 1% (maks 2%). Faqat ogohlantiradi; qat'iy chegara: risk.max_risk_pct
+        for _note in apply_risk_policy(self.cfg):
+            print(f"[RISK] {_note}")
+
         self.bot_token = self.cfg.get('telegram', {}).get('bot_token') or os.getenv('TELEGRAM_BOT_TOKEN')
         self.cfg['telegram']['bot_token'] = self.bot_token
         
@@ -84,6 +103,13 @@ class GeminiBot:
         self.db = DatabaseManager()
         print("OK: Baza tayyor.")
 
+        # Soya (shadow) jurnali: AI APPROVE/REJECT signallar va virtual R-natijalar
+        try:
+            self.shadow = ShadowJournal()
+        except Exception as e:  # jurnal ochilmasa ham bot ishlayveradi
+            logger.error(f"[SHADOW] Jurnal ochilmadi: {type(e).__name__}: {e}")
+            self.shadow = None
+
         print("INFO: Market Watcher yuklanmoqda...")
         self.watcher = MarketWatcher(self.cfg, self.exchange)
         print("OK: Watcher tayyor.")
@@ -98,6 +124,7 @@ class GeminiBot:
         # 🧬 Genetik Kod: Ongli rivojlanish moduli
         self.optimizer = GeneticStrategyOptimizer(population_size=10)
         self.last_evolution = datetime.now()
+        self.signal_gate = SignalGate(self._signal_cooldown_window())
         
         self.trades.loss_streak = self.bot_state.get('loss_streak', 0)
         print("OK: Trade Manager tayyor.")
@@ -130,8 +157,15 @@ class GeminiBot:
         return [f for f in os.listdir(kb_path) if os.path.isfile(os.path.join(kb_path, f))]
 
 
+    def _default_chat_id(self):
+        """Dashboarddan kelgan so'rov natijasi uchun: birinchi admin (yo'q bo'lsa None)."""
+        admins = getattr(getattr(self, 'telegram', None), 'admins', None) or []
+        return admins[0] if admins else None
+
     async def _handle_ai(self, req):
-        uid = req['chat_id']; s = req['symbol']; t = req['type']
+        # Dashboard so'rovida chat_id yo'q: natija birinchi adminga ketadi
+        uid = req.get('chat_id') or self._default_chat_id()
+        s = req.get('symbol', 'XAU/USD'); t = req.get('type', 'technical')
         p = self.bot_state['symbols'].get(s, {}).get('price', 0)
         
         # Narx 0 yoki yo'q bo'lsa — real vaqtda yfinance orqali olish (fundamental, chat uchun)
@@ -163,7 +197,8 @@ class GeminiBot:
             except Exception as e:
                 logger.error(f"DEBUG: Avto-chart xatosi: {e}")
 
-        await self.telegram.send_action(uid, "upload_photo" if img else "typing")
+        if uid:
+            await self.telegram.send_action(uid, "upload_photo" if img else "typing")
 
         news_context = ""
         web_context = ""
@@ -262,20 +297,26 @@ class GeminiBot:
             res = "⚠️ <b>Gemini API limit to'lib qoldi!</b>\n\n1-2 daqiqada qayta yuboring.\n<i>Sabab: Bir vaqtda ko'p so'rov yuborildi.</i>"
 
         # ✅ #4: AI chat tarixini DB ga saqlash
-        if t == 'chat':
+        if t == 'chat' and uid:
             user_msg = req.get('text', '')
             if user_msg:
                 self.db.add_chat_message(uid, 'user', user_msg)
+
+        # Dashboard "AI hisobot" paneli uchun xom matn (faqat textContent bilan ko'rsatiladi)
+        with self.lock:
+            self.bot_state['last_ai_report'] = chart_store.clean_text(f"{s} · {t.upper()}\n{res}", 6000)
+        self._store_ai_result(s, t, img, res)
 
         # ✅ Xatolik oldini olish: HTML parser xatosi (Telegram) bermasligi uchun
         if res and '❌' not in res:
             # Telegram HTML qoidalari: &, <, > belgilari escape qilinishi shart
             res = res.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
-        await self.telegram.send(f"🤖 <b>AI {t.upper()} TAHLILI ({s}):</b>\n\n{res}", cid=uid)
+        if uid:
+            await self.telegram.send(f"🤖 <b>AI {t.upper()} TAHLILI ({s}):</b>\n\n{res}", cid=uid)
 
         # ✅ #4: AI javobini ham DB ga saqlash
-        if t == 'chat' and res and '❌' not in res:
+        if t == 'chat' and uid and res and '❌' not in res:
             self.db.add_chat_message(uid, 'assistant', res[:500])
 
     async def _ai_loop(self):
@@ -452,145 +493,672 @@ class GeminiBot:
                 for news in upcoming_news:
                     news_msg = self.news.format_news_alert(news)
                     await self.telegram.send(news_msg)
+                    for u_cid in self.telegram.get_active_user_ids():
+                        try:
+                            await self.telegram.send(news_msg, cid=u_cid)
+                        except Exception:
+                            pass
             except Exception as e:
                 print(f"DEBUG: News check error: {e}")
 
-            for s in self.cfg['symbols']:
-                print(f"[SCANNER] {s} tekshirilmoqda...")
-                sig = None
-                df = await self.exchange.fetch_ohlcv(s, self.cfg.get('timeframe', '15m'), limit=200)
-                if df is not None and not df.empty:
-                    curr_p = float(df['close'].iloc[-1])
-                    
-                    # ✅ LIVE PENDING CHECK (Breakeven & Timeout)
-                    await self._process_pending_signals(s, df)
-
-                    # ✅ #3: MTF HTF trend ni kesh orqali olish
-                    htf_trend = self.watcher.get_cached_trend(s)
-                    if htf_trend is None:
-                        try:
-                            htf_trend = await self.watcher.get_htf_trend(s)
-                            if htf_trend:
-                                self.watcher.update_mtf_cache(s, htf_trend, self.lock)
-                        except Exception:
-                            htf_trend = None
-
-                    with self.lock:
-                        self.bot_state['symbols'][s]['price'] = curr_p
-                        if htf_trend:
-                            self.bot_state['symbols'][s]['htf_trend'] = htf_trend
-                        self.bot_state['loss_streak'] = self.trades.loss_streak  # ✅ sinxronizatsiya
-                        save_state(self.bot_state)
-                        # ✅ Deploy: extras ham saqlanadi
-                        save_extras(
-                            self.telegram.price_alerts,
-                            self.trades._sent_signals,
-                            self.telegram.onboarding_done
-                        )
-
-                    # ✅ HTF (H1) ma'lumotlarini olish (Multi-Timeframe uchun)
-                    htf_df = None
-                    try:
-                        htf_df = await self.exchange.fetch_ohlcv(s, '1h', limit=250)
-                    except Exception:
-                        pass  # HTF bo'lmasa neutral holatda ishlaydi
-
-                    # ✅ Signal generatsiyasi (yangi SMC mantiq bilan)
-                    from core.indicator import GeminiIndicator
-                    ind = GeminiIndicator(self.cfg)
-                    sig = ind.generate_signal(df, s, self.cfg.get('timeframe', '15m'), self.trades.loss_streak, htf_df=htf_df)
-                    if not sig:
-                        import random
-                        if random.randint(1, 10) == 1: print(f"[LOG] {s} da hozircha SMC setup yo'q.")
-
-                    min_q = self.cfg.get('smc', {}).get('min_quality', 75.0)
-                    if sig and sig.quality >= min_q:
-                        logger.info(f"🎯 [SIGNAL DETECTED] {s} | Quality: {sig.quality}% | Direction: {sig.direction}")
-                        ai_review_enabled = self.bot_state.get('settings', {}).get('ai_review_enabled', True)
-                        safe_ai_reason = None
-                        
-                        if ai_review_enabled:
-                            logger.info(f"🤖 [AI REVIEW START] Sending {s} signal to Gemini for validation...")
-                            sig_data = {
-                                'symbol': s,
-                                'direction': sig.direction,
-                                'entry': round(float(sig.entry), 5),
-                                'sl': round(float(sig.sl), 5),
-                                'tp1': round(float(sig.tp1), 5),
-                                'tp2': round(float(sig.tp2), 5) if sig.tp2 else None,
-                                'tp3': round(float(sig.tp3), 5) if sig.tp3 else None,
-                                'quality': sig.quality,
-                                'reason': sig.reason,
-                                'time_utc': datetime.now(timezone.utc).strftime('%H:%M')
-                            }
-                            # ✅ Grafik rasmini yaratish
-                            from core.indicator import GeminiIndicator
-                            chart_bytes = GeminiIndicator(self.cfg).draw_chart_bytes(df, s, sig)
-                            provider = self.db.get_setting("ai_provider", "GEMINI")
-                            is_appr, ai_reason = await self.telegram.ai.evaluate_trade_signal(sig_data, image_bytes=chart_bytes, provider=provider)
-                            
-                            import html
-                            safe_ai_reason = html.escape(ai_reason) if ai_reason else ""
-
-                            if not is_appr:
-                                print(f"❌ [AI REJECT] {s} rad etildi.")
-                                msg = f"❌ <b>AI RAD ETDI ({s}):</b>\n\n{safe_ai_reason}\n\n<i>Signal bekor qilindi (Savdoga kiritilmadi).</i>"
-                                await self.telegram.send(msg)
-                                continue
-                            else:
-                                print(f"✅ [AI APPROVE] {s} tasdiqlandi!")
-
-                        # ✅ SPRINT 1 #5: Yangilik vaqtida signal bloki
-                        news_active = False
-                        try:
-                            upcoming_news = await self.news.check_upcoming_news()
-                            if upcoming_news:
-                                news_active = True
-                                logger.info(f"[NEWS FILTER] {s} signali bloklandi — kuchli yangilik vaqtida")
-                        except Exception: pass
-
-                        if news_active:
-                            print(f"⚠️ [NEWS BLOCK] {s} — Yangilik vaqtida to'xtatildi.")
-                            continue
-
-                        # ✅ SPRINT 1 #1: Chart rasm generatsiyasi
-                        chart_buf = None
-                        try:
-                            chart_buf = await generate_chart_buffer(df)
-                        except Exception as e:
-                            print(f"[CHART] Rasm generatsiyasida xato: {e}")
-
-                        print(f"📤 [TELEGRAM] Xabar yuborilmoqda...")
-                        await self.trades.process_and_send_signal(s, sig, self.bot_state, ai_reason=safe_ai_reason, chart_buf=chart_buf)
-                        print(f"✅ [SUCCESS] {s} yuborildi!")
-                    elif sig:
-                        print(f"[SKIP] {s} signal sifati past ({sig.quality}% < {min_q}%)")
-                await asyncio.sleep(10)
+            await self._scan_all()
             # ✅ Watchdog uchun heartbeat
             try:
                 with open('data/heartbeat.txt', 'w') as f:
                     f.write(str(time.time()))
             except: pass
 
-            # 🧬 [GENETIC EVOLUTION] Har 1 soatda sozlamalarni optimallashtirish
+            # 🧬 [GENETIC EVOLUTION] Har 1 soatda taklif (sozlamani faqat smc.genetic_autoapply o'zgartiradi)
             if datetime.now() - self.last_evolution > timedelta(hours=1):
                 try:
                     history = self.db.get_stats(limit=100).get('history', [])
                     if len(history) >= 5:
-                        best_dna = self.optimizer.evolve(history)
-                        new_q = round(best_dna['min_quality'], 1)
-                        
-                        if abs(self.cfg['smc'].get('min_quality', 75) - new_q) > 1.0:
-                            print(f"[GENETIC] DNK yangilandi: Min Quality -> {new_q}%")
-                            self.cfg['smc']['min_quality'] = new_q
-                            with open('config/settings.yaml', 'w') as f:
-                                yaml.dump(self.cfg, f)
+                        self._apply_evolution(history)
                     self.last_evolution = datetime.now()
                 except Exception as e:
                     print(f"[GENETIC ERROR] Evolyutsiya xatosi: {e}")
 
             print(f"[SYSTEM] Skanerlash yakunlandi ({datetime.now().strftime('%H:%M:%S')}). 3 daqiqa kutish...", flush=True)
             await asyncio.sleep(180)
+
+    async def _scan_symbol(self, s):
+        """Bitta simvolni skanerlaydi (ma'lumot, kutilayotgan signallar, MTF, signal, yuborish)."""
+        print(f"[SCANNER] {s} tekshirilmoqda...")
+        sig = None
+        # smc.closed_candle_only: true bo'lsa, yopilmagan sham tashlanadi (sukut: o'chiq)
+        fetch_kwargs = {'closed_only': True} if self.cfg.get('smc', {}).get('closed_candle_only') else {}
+        df = await self.exchange.fetch_ohlcv(s, self.cfg.get('timeframe', '15m'), limit=200, **fetch_kwargs)
+        if df is not None and not df.empty:
+            curr_p = float(df['close'].iloc[-1])
+
+            # ✅ LIVE PENDING CHECK (Breakeven & Timeout)
+            await self._process_pending_signals(s, df)
+
+            # ✅ #3: MTF HTF trend ni kesh orqali olish
+            htf_trend = self.watcher.get_cached_trend(s)
+            if htf_trend is None:
+                try:
+                    htf_trend = await self.watcher.get_htf_trend(s)
+                    if htf_trend:
+                        self.watcher.update_mtf_cache(s, htf_trend, self.lock)
+                except Exception:
+                    htf_trend = None
+
+            with self.lock:
+                self.bot_state['symbols'][s]['price'] = curr_p
+                if htf_trend:
+                    self.bot_state['symbols'][s]['htf_trend'] = htf_trend
+                self.bot_state['loss_streak'] = self.trades.loss_streak  # ✅ sinxronizatsiya
+                save_state(self.bot_state)
+                # ✅ Deploy: extras ham saqlanadi
+                save_extras(
+                    self.telegram.price_alerts,
+                    self.trades._sent_signals,
+                    self.telegram.onboarding_done
+                )
+
+            # ✅ Yuqori oyna ma'lumotlari: skaner oynasidan QAT'IY yuqori (1h -> 4h); mtf.enabled: false bo'lsa yuklanmaydi
+            htf_df = None
+            if (self.cfg.get('mtf') or {}).get('enabled', True):
+                try:
+                    htf_df = await self.exchange.fetch_ohlcv(s, self.watcher.htf_timeframe(), limit=250)
+                except Exception:
+                    pass  # HTF bo'lmasa neutral holatda ishlaydi
+
+            # ✅ Signal generatsiyasi (yangi SMC mantiq bilan)
+            from core.indicator import GeminiIndicator
+            ind = GeminiIndicator(self.cfg)
+            sig = ind.generate_signal(df, s, self.cfg.get('timeframe', '15m'), self.trades.loss_streak, htf_df=htf_df)
+            if not sig:
+                import random
+                if random.randint(1, 10) == 1: print(f"[LOG] {s} da hozircha SMC setup yo'q.")
+
+            min_q = self.cfg.get('smc', {}).get('min_quality', 75.0)
+            if sig and sig.quality >= min_q:
+                logger.info(f"🎯 [SIGNAL DETECTED] {s} | Quality: {sig.quality}% | Direction: {sig.direction}")
+                # Tartib: yangilik bloki -> takror to'xtatish -> AI (qarang: _review_signal)
+                status, safe_ai_reason = await self._review_signal(s, sig, df)
+                if status != 'ok':
+                    print(f"[SIGNAL] {s}: {status}")
+                    return
+
+                # ✅ SPRINT 1 #1: Chart rasm generatsiyasi
+                chart_buf = None
+                try:
+                    chart_buf = await generate_chart_buffer(df)
+                except Exception as e:
+                    print(f"[CHART] Rasm generatsiyasida xato: {e}")
+
+                print(f"📤 [TELEGRAM] Xabar yuborilmoqda...")
+                await self.trades.process_and_send_signal(s, sig, self.bot_state, ai_reason=safe_ai_reason, chart_buf=chart_buf)
+                print(f"✅ [SUCCESS] {s} yuborildi!")
+            elif sig:
+                print(f"[SKIP] {s} signal sifati past ({sig.quality}% < {min_q}%)")
+
+    async def _scan_all(self):
+        """Simvollarni parallel (cheklangan) skanerlaydi.
+
+        `scan.concurrency` (sukut 3; 1 = avvalgidek ketma-ket) ta simvol bir vaqtda,
+        har biridan keyin `scan.pause_sec` (sukut 10 s) pauza: birja so'rovlari tezligi
+        cheklangan qoladi. Bitta simvolning xatosi boshqalarni to'xtatmaydi.
+        """
+        scan_cfg = self.cfg.get('scan') or {}
+        try:
+            conc = int(scan_cfg.get('concurrency', 3))
+        except (TypeError, ValueError):
+            conc = 3
+        if conc < 1:
+            conc = 3
+        try:
+            pause = max(0.0, float(scan_cfg.get('pause_sec', 10)))
+        except (TypeError, ValueError):
+            pause = 10.0
+        sem = asyncio.Semaphore(conc)
+
+        async def one(sym):
+            async with sem:
+                try:
+                    await self._scan_symbol(sym)
+                except Exception as e:
+                    logger.error(f"[SCANNER] {sym} xato: {e}")
+                await asyncio.sleep(pause)
+
+        await asyncio.gather(*(one(sym) for sym in list(self.cfg['symbols'])))
+
+    def _signal_cooldown_window(self):
+        """Bir xil (simvol, yo'nalish) setup qayta ko'rib chiqilmaydigan oyna (daqiqa)."""
+        custom = (self.cfg.get('smc') or {}).get('signal_cooldown_min')
+        if custom is not None:
+            try:
+                return max(0.0, float(custom))
+            except (TypeError, ValueError):
+                pass
+        return SignalGate.window_for_timeframe(self.cfg.get('timeframe', '15m'))
+
+    def _utcnow(self):
+        return datetime.now(timezone.utc)
+
+    def _today_rows(self):
+        """Bugungi signallar (zararlarni sanash uchun). Baza xatosida: bo'sh."""
+        try:
+            return self.db.get_today_signals()
+        except Exception as e:
+            logger.warning(f"[DISCIPLINE] Bugungi signallar o'qilmadi: {type(e).__name__}")
+            return []
+
+    async def _open_exposure_list(self):
+        """Ochiq deb hisoblanadigan (simvol, yo'nalish) lar: PENDING signallar + MT5 pozitsiyalari."""
+        try:
+            pending = self.db.get_pending_signals()
+        except Exception:
+            pending = []
+        positions = []
+        try:
+            mt5 = getattr(self.trades, 'mt5', None)
+            if mt5 is not None:
+                positions = await asyncio.to_thread(mt5.get_open_positions)
+        except Exception:
+            positions = []
+        return open_exposures(pending, positions, correlation_window_hours(self.cfg), now=self._utcnow())
+
+    async def _notify_daily_lock(self, note):
+        """Kunlik to'xtatgich haqida kuniga bir marta xabar beradi."""
+        day = self._utcnow().strftime('%Y-%m-%d')
+        if getattr(self, '_daily_lock_notified_day', None) == day:
+            return
+        self._daily_lock_notified_day = day
+        try:
+            await self.telegram.send(
+                f"🛑 <b>Kunlik to'xtatgich</b>\n\n{note}\n\n"
+                "📝 Jurnal: <code>python scripts/export_journal.py</code> va izoh ustuniga sababini yozing."
+            )
+        except Exception as e:
+            logger.warning(f"[DISCIPLINE] To'xtatgich xabari yuborilmadi: {type(e).__name__}")
+
+    async def _notify_psychology(self, note):
+        """Psixologiya himoyasi haqida kuniga bir marta xabar beradi (faqat 'block' rejimi)."""
+        day = self._utcnow().strftime('%Y-%m-%d')
+        if getattr(self, '_psychology_notified_day', None) == day:
+            return
+        self._psychology_notified_day = day
+        try:
+            await self.telegram.send(
+                f"🧠 <b>Psixologiya himoyasi</b>\n\n{note}\n\n"
+                "Yangi signallar vaqtincha to'xtatildi. Sozlama: <code>risk.psychology</code>."
+            )
+        except Exception as e:
+            logger.warning(f"[PSYCHOLOGY] Xabar yuborilmadi: {type(e).__name__}")
+
+    @staticmethod
+    def _chase_distance(sig, df):
+        """Narx Fibo kirish zonasidan necha ATR uzoqlashgan (oxirgi 100 sham diapazoni).
+
+        Ma'lumot yetmasa yoki xato bo'lsa 0.0 (FOMO qoidasi ishlamaydi, savdo to'smaydi).
+        """
+        try:
+            if df is None or len(df) < 30:
+                return 0.0
+            window = df.tail(100)
+            levels = calc_fibo_engulfing_levels(
+                sig.direction, float(window['low'].min()), float(window['high'].max()))
+            return chasing_atr(sig.direction, float(sig.entry), levels, atr_value(df))
+        except Exception as e:
+            logger.warning(f"[PSYCHOLOGY] FOMO masofasi hisoblanmadi: {type(e).__name__}")
+            return 0.0
+
+    async def _psychology_gate(self, symbol, sig, df):
+        """Psixologiya darvozasi (D3, v27.5 g'oyasi): ketma-ket zarar, overtrading, FOMO.
+
+        (holat, izoh, belgi) qaytaradi: ('ok', '', '') - qoida o'chiq yoki me'yorda;
+        ('ok', izoh, belgi) - 'warn' rejimi (signal o'tadi, Asos qatoriga belgi qo'shiladi);
+        ('psychology', izoh, belgi) - 'block' rejimi (signal to'xtatiladi, kuniga bir xabar).
+        Baza xatosi savdoni to'smaydi (qoida o'sha qismi o'tkazib yuboriladi).
+        """
+        settings = psychology_settings(self.cfg)
+        if settings['mode'] == 'off':
+            return 'ok', '', ''
+        streak = trades = 0
+        if settings['max_consecutive_losses'] > 0:
+            try:
+                days = int(settings['streak_window_hours'] // 24) + 2
+                streak = loss_streak_from_rows(
+                    self.db.get_signal_journal(days), self._utcnow(),
+                    settings['streak_window_hours'])
+            except Exception as e:
+                logger.warning(f"[PSYCHOLOGY] Zarar seriyasi o'qilmadi: {type(e).__name__}")
+        if settings['max_daily_trades'] > 0:
+            trades = daily_trade_count(self._today_rows())
+        chase = self._chase_distance(sig, df) if settings['max_chase_atr'] > 0 else 0.0
+        status, note, tag = psychology_verdict(settings, streak, trades, chase)
+        if status == 'block':
+            logger.info(f"[PSYCHOLOGY] {symbol} signali bloklandi: {note}")
+            await self._notify_psychology(note)
+            return 'psychology', note, tag
+        if status == 'warn':
+            logger.info(f"[PSYCHOLOGY] {symbol} ogohlantirish: {note}")
+            return 'ok', note, tag
+        return 'ok', '', ''
+
+    async def _book_gates(self, symbol, direction):
+        """Kitob darvozalari: sessiya -> kunlik 2-SL to'xtatgichi -> korrelyatsiya.
+
+        (holat, ma'lumot) qaytaradi. Holat: 'ok' | 'session_blocked' | 'daily_lock' | 'correlated'.
+        Ma'lumot: {'session_note', 'zone', 'corr_note', 'losses'} (AI konteksti va signal asosi uchun).
+        """
+        now = self._utcnow()
+        allowed, zone, session_note = session_verdict(symbol, now, self.cfg)
+        info = {'session_note': session_note, 'zone': zone, 'corr_note': '', 'losses': None}
+        if not allowed:
+            logger.info(f"[SESSION] {symbol} signali bloklandi: {session_note}")
+            return 'session_blocked', info
+
+        locked, losses, lock_note = daily_lock_verdict(self._today_rows(), self.cfg)
+        info['losses'] = losses
+        if locked:
+            logger.info(f"[DISCIPLINE] {symbol} signali bloklandi: {losses} ta SL")
+            await self._notify_daily_lock(lock_note)
+            return 'daily_lock', info
+
+        ok, corr_note = correlation_verdict(symbol, direction, await self._open_exposure_list(), self.cfg)
+        info['corr_note'] = corr_note
+        if not ok:
+            logger.info(f"[CORRELATION] {symbol} signali bloklandi: {corr_note}")
+            return 'correlated', info
+        return 'ok', info
+
+    @staticmethod
+    def _tag_reason(sig, info):
+        """Signal 'Asos' qatoriga sessiya belgisini qo'shadi (sessiya filtri yoqilgan bo'lsa)."""
+        note = (info or {}).get('session_note')
+        if not note:
+            return
+        # Belgi = ': ' (ikki nuqta + probel) dan oldingi qism: '⚠️ Osiyo sessiyasi (07:00 UZT)'.
+        # Faqat ':' da bo'lish soat ichida (11:41) kesib yuborardi.
+        tag = note.split(': ', 1)[0].strip()
+        try:
+            sig.reason = f"{sig.reason} | {tag}"
+        except AttributeError:
+            pass  # o'zgarmas signal obyekti: belgi qo'shilmaydi
+
+    def _book_context(self, symbol, direction, info):
+        """AI baholash so'roviga qo'shiladigan kitob qoidalari va joriy holat."""
+        info = info or {}
+        session_note = info.get('session_note') or ''
+        label = session_note.split(': ', 1)[0].strip() if session_note else ''
+        symbols_state = (self.bot_state.get('symbols') or {}).get(symbol) or {}
+        text = ai_book_context({
+            'session_label': label,
+            'in_killzone': bool(session_note) and not session_note.startswith('⚠️'),
+            'htf_trend': symbols_state.get('htf_trend'),
+            'losses_today': info.get('losses'),
+            'direction': direction,
+        })
+        if info.get('corr_note'):
+            text += f"\nDiqqat: {info['corr_note']}"
+        return text
+
+    async def _session_reminder_tick(self, now=None):
+        """Killzone boshida tekshiruv ro'yxatini bir marta yuboradi (kuniga har zona uchun)."""
+        sent = getattr(self, '_reminders_sent', None)
+        if sent is None:
+            sent = self._reminders_sent = {}
+        due = due_reminder(now or self._utcnow(), self.cfg, sent)
+        if not due:
+            return False
+        zone, day_key = due
+        sent[zone] = day_key
+        await self.telegram.send(pre_session_text(zone))
+        return True
+
+    async def _session_reminder_loop(self):
+        while True:
+            try:
+                await self._session_reminder_tick()
+            except Exception as e:
+                logger.error(f"[REMINDER] Xato: {type(e).__name__}: {e}")
+            await asyncio.sleep(60)
+
+    async def _news_blocks(self, symbol):
+        """Shu instrumentga hozir ta'sir qiladigan yuqori ta'sirli yangiliklar (xatoda: bo'sh)."""
+        try:
+            return await self.news.blocking_events(symbol) or []
+        except Exception as e:
+            logger.warning(f"[NEWS FILTER] {symbol}: yangilik tekshiruvi xatosi: {e}")
+            return []
+
+    async def _notify_ai_error(self, symbol, safe_text):
+        """AI ishlamaganini xabar qiladi, lekin 30 daqiqada bir martadan ko'p emas."""
+        now = time.monotonic()
+        last = getattr(self, '_ai_error_notice_at', None)
+        if last is not None and now - last < 1800:
+            return
+        self._ai_error_notice_at = now
+        await self.telegram.send(
+            f"⚠️ <b>AI tekshiruvi ishlamadi ({symbol}):</b>\n\n{safe_text}\n\n"
+            "<i>Signal yuborilmadi; keyingi skanerda qayta tekshiriladi.</i>"
+        )
+
+    async def _review_signal(self, s, sig, df):
+        """Skaner signalini tekshiradi. (holat, ai_sababi) qaytaradi.
+
+        Holatlar: 'ok' | 'news_blocked' | 'session_blocked' | 'daily_lock' | 'correlated'
+        | 'psychology'
+        | 'cooldown' | 'ai_rejected' | 'ai_error'.
+        Tartib: yangilik -> kitob darvozalari (sessiya, kunlik 2-SL, korrelyatsiya; darvozani
+        sarflamaydi) -> psixologiya (zarar seriyasi, overtrading, FOMO) -> takror to'xtatish -> AI.
+        """
+        import html
+
+        blocked = await self._news_blocks(s)
+        if blocked:
+            ev = blocked[0]
+            logger.info(
+                f"[NEWS FILTER] {s} signali bloklandi: {ev.get('country')} "
+                f"{ev.get('event') or ev.get('title')} ({ev.get('minutes_to')} daq)"
+            )
+            return 'news_blocked', None
+
+        status, gate_info = await self._book_gates(s, sig.direction)
+        if status != 'ok':
+            return status, None
+        self._tag_reason(sig, gate_info)
+
+        psy_status, _psy_note, psy_tag = await self._psychology_gate(s, sig, df)
+        if psy_status != 'ok':
+            return psy_status, None
+        if psy_tag:
+            try:
+                sig.reason = f"{sig.reason} | {psy_tag}"
+            except AttributeError:
+                pass  # o'zgarmas signal obyekti: belgi qo'shilmaydi
+
+        self.signal_gate.window = timedelta(minutes=self._signal_cooldown_window())
+        if not self.signal_gate.allow(s, sig.direction):
+            return 'cooldown', None
+
+        safe_ai_reason = None
+        if self.bot_state.get('settings', {}).get('ai_review_enabled', True):
+            logger.info(f"🤖 [AI REVIEW START] Sending {s} signal to Gemini for validation...")
+            sig_data = {
+                'symbol': s,
+                'direction': sig.direction,
+                'entry': round(float(sig.entry), 5),
+                'sl': round(float(sig.sl), 5),
+                'tp1': round(float(sig.tp1), 5),
+                'tp2': round(float(sig.tp2), 5) if sig.tp2 else None,
+                'tp3': round(float(sig.tp3), 5) if sig.tp3 else None,
+                'quality': sig.quality,
+                'reason': sig.reason,
+                'time_utc': datetime.now(timezone.utc).strftime('%H:%M'),
+                'book_context': self._book_context(s, sig.direction, gate_info),
+            }
+            # ✅ Grafik rasmini yaratish
+            from core.indicator import GeminiIndicator
+            chart_bytes = GeminiIndicator(self.cfg).draw_chart_bytes(df, s, sig)
+            provider = self.db.get_setting("ai_provider", "GEMINI")
+            is_appr, ai_reason = await self.telegram.ai.evaluate_trade_signal(sig_data, image_bytes=chart_bytes, provider=provider)
+            safe_ai_reason = html.escape(ai_reason) if ai_reason else ""
+            ai_label = 'ERROR' if parse_verdict(ai_reason) == 'error' else ('APPROVE' if is_appr else 'REJECT')
+            await self._publish_analysis(s, sig, df, chart_bytes, ai_label, ai_reason)
+
+            if parse_verdict(ai_reason) == 'error':
+                # AI ishlamadi: bu "rad etish" emas. Darvozani ochamiz, keyingi skanerda qayta uriniladi.
+                self.signal_gate.release(s, sig.direction)
+                await self._notify_ai_error(s, safe_ai_reason)
+                return 'ai_error', None
+            if not is_appr:
+                print(f"❌ [AI REJECT] {s} rad etildi.")
+                self._shadow_record(s, 'REJECT', sig.direction, sig.entry, sig.sl, sig.tp1,
+                                    sig.tp2, sig.quality)
+                msg = f"❌ <b>AI RAD ETDI ({s}):</b>\n\n{safe_ai_reason}\n\n<i>Signal bekor qilindi (Savdoga kiritilmadi).</i>"
+                await self.telegram.send(msg)
+                return 'ai_rejected', None
+            print(f"✅ [AI APPROVE] {s} tasdiqlandi!")
+            self._shadow_record(s, 'APPROVE', sig.direction, sig.entry, sig.sl, sig.tp1,
+                                sig.tp2, sig.quality)
+        else:
+            self._shadow_record(s, 'NO_AI', sig.direction, sig.entry, sig.sl, sig.tp1,
+                                sig.tp2, sig.quality)
+            await self._publish_analysis(s, sig, df, self._dashboard_chart(s, sig, df), 'NO_AI', "")
+        return 'ok', safe_ai_reason
+
+    def _dashboard_chart(self, s, sig, df):
+        """AI o'chiq bo'lsa ham monitoring oynasi uchun signal grafigi (PNG bayt yoki None).
+
+        Chizish xatosi (kutubxona yo'q, matplotlib xatosi) signalni to'xtatmaydi.
+        """
+        try:
+            from core.indicator import GeminiIndicator
+            return GeminiIndicator(self.cfg).draw_chart_bytes(df, s, sig) or None
+        except Exception as e:
+            logger.warning(f"[DASHBOARD] {s} grafigi chizilmadi: {type(e).__name__}: {e}")
+            return None
+
+    # ── Monitoring oynasi (templates/index.html) uchun tahlil holati ─────────
+    async def _publish_analysis(self, symbol, sig, df, chart_bytes, ai_label, ai_text):
+        """Grafik PNG sini static/charts ga saqlaydi va bot_state["symbols"][simvol] ni yangilaydi.
+
+        Yoziladi: chart_url, last_analysis_time, smc_summary, ai_reason (ai_reason xom matn:
+        dashboard uni faqat textContent bilan ko'rsatadi). Xato signalni to'xtatmaydi.
+        """
+        try:
+            now = self._utcnow()
+            known = (self.bot_state.get('symbols') or {}).get(symbol) or {}
+            summary = chart_store.build_smc_summary(
+                direction=sig.direction, entry=sig.entry, sl=sig.sl, tp1=sig.tp1,
+                tp2=getattr(sig, 'tp2', None), tp3=getattr(sig, 'tp3', None),
+                quality=sig.quality, reason=sig.reason,
+                session=classify_session(now, self.cfg)['label'],
+                fibo_zone=chart_store.fibo_zone(df),
+                htf_trend=known.get('htf_trend', ''), ai_verdict=ai_label,
+            )
+            url = await asyncio.to_thread(chart_store.save_chart, chart_bytes, symbol) if chart_bytes else None
+            self._write_analysis_state(symbol, now, url, ai_text, summary=summary)
+        except Exception as e:
+            logger.warning(f"[DASHBOARD] {symbol} tahlili yozilmadi: {type(e).__name__}: {e}")
+
+    def _write_analysis_state(self, symbol, now, url, ai_text, summary=None, ai_verdict=None):
+        """bot_state["symbols"][simvol] kartasiga tahlil natijasini yozib, holatni saqlaydi.
+
+        ``summary`` / ``ai_verdict`` None bo'lsa kartadagi eski qiymat o'zgarmaydi.
+        """
+        with self.lock:
+            st = self.bot_state.setdefault('symbols', {}).setdefault(symbol, {})
+            if url:
+                st['chart_url'] = url
+            st['last_analysis_time'] = now.strftime('%Y-%m-%d %H:%M:%S')
+            if summary is not None:
+                st['smc_summary'] = summary
+            st['ai_reason'] = chart_store.clean_text(ai_text)
+            if ai_verdict is not None:
+                st['ai_verdict'] = chart_store.clean_text(ai_verdict, 12)
+            save_state(self.bot_state)
+
+    @staticmethod
+    def _sanitize_sym(sym) -> str:
+        """Simvolni fayl nomi uchun xavfsiz shaklga keltiradi (v27.6 nomi: 'EUR/USD' -> 'EUR_USD')."""
+        return chart_store.sanitize_symbol(sym or "UNKNOWN")
+
+    def _update_symbol_dashboard(self, s, sig, chart_bytes=None, ai_reason="", ai_verdict="PENDING"):
+        """Monitoring kartasini sinxron yangilaydi (v27.6 nomi; async varianti ``_publish_analysis``).
+
+        ``ai_reason`` bo'sh bo'lsa kartadagi eski sabab qoladi. Xato signalni to'xtatmaydi.
+        """
+        if not isinstance(s, str) or not s:
+            return
+        try:
+            now = self._utcnow()
+            known = (self.bot_state.get('symbols') or {}).get(s) or {}
+            summary = chart_store.build_smc_summary(
+                direction=getattr(sig, 'direction', ''), entry=getattr(sig, 'entry', None),
+                sl=getattr(sig, 'sl', None), tp1=getattr(sig, 'tp1', None),
+                tp2=getattr(sig, 'tp2', None), tp3=getattr(sig, 'tp3', None),
+                quality=getattr(sig, 'quality', None), reason=getattr(sig, 'reason', ''),
+                session=classify_session(now, self.cfg)['label'],
+                htf_trend=known.get('htf_trend', ''), ai_verdict=ai_verdict,
+            )
+            url = chart_store.save_chart(chart_bytes, s) if chart_bytes else None
+            reason = ai_reason or known.get('ai_reason', '')
+            self._write_analysis_state(s, now, url, reason, summary=summary, ai_verdict=ai_verdict)
+        except Exception as e:
+            logger.warning(f"[DASHBOARD] {s} kartasi yangilanmadi: {type(e).__name__}: {e}")
+
+    # Karta sababini almashtira oladigan so'rov turlari (chat / mentor javoblari emas)
+    _CARD_AI_TYPES = ('technical', 'scalping', 'fundamental')
+
+    def _store_ai_result(self, symbol, req_type, img, text):
+        """«Analiz so'rash» natijasi (matn + grafik) kuzatuvdagi simvol kartasiga ham tushadi (v27.6).
+
+        Faqat tahlil turlari, kuzatuvdagi simvol va xato bo'lmagan javob uchun; boshqa
+        hamma holatda karta o'zgarmaydi. Xato Telegram javobini to'xtatmaydi.
+        """
+        if req_type not in self._CARD_AI_TYPES or not text:
+            return
+        if '❌' in text or text.lstrip().startswith('⚠️'):
+            return
+        if symbol not in (self.bot_state.get('symbols') or {}):
+            return
+        try:
+            raw = None
+            if img:
+                raw = img.getvalue() if hasattr(img, 'getvalue') else bytes(img)
+            url = chart_store.save_chart(raw, symbol) if raw else None
+            self._write_analysis_state(symbol, self._utcnow(), url, text)
+        except Exception as e:
+            logger.warning(f"[DASHBOARD] {symbol} AI natijasi kartaga yozilmadi: {type(e).__name__}: {e}")
+
+    async def _refresh_dashboard_state(self):
+        """bot_state["risk"] (kunlik/haftalik/umumiy DD, kill-switch) va ["shadow_stats"] ni yangilaydi."""
+        now = self._utcnow()
+        risk = None
+        mt5 = getattr(getattr(self, 'telegram', None), 'mt5', None)
+        if mt5 is not None:
+            try:
+                risk = await asyncio.to_thread(mt5.risk_snapshot)
+            except Exception as e:
+                logger.warning(f"[DASHBOARD] Risk holati olinmadi: {type(e).__name__}: {e}")
+            if not isinstance(risk, dict):
+                risk = {'connected': False, 'kill_switch': False, 'blocked': []}
+        stats = None
+        journal = getattr(self, 'shadow', None)
+        if journal is not None:
+            try:
+                stats = await asyncio.to_thread(dashboard_summary, journal, now)
+            except Exception as e:
+                logger.warning(f"[DASHBOARD] Soya statistikasi olinmadi: {type(e).__name__}: {e}")
+        if risk is None and stats is None:
+            return
+        with self.lock:
+            if risk is not None:
+                self.bot_state['risk'] = risk
+            if stats is not None:
+                self.bot_state['shadow_stats'] = stats
+            save_state(self.bot_state)
+
+    async def _dashboard_state_loop(self):
+        """Har 30 soniyada risk va soya statistikasini yangilaydi (kill-switch ogohlantirishi ham shu yerdan)."""
+        while True:
+            try:
+                await self._refresh_dashboard_state()
+            except Exception as e:
+                logger.error(f"[DASHBOARD] Holat sikli xatosi: {type(e).__name__}: {e}")
+            await asyncio.sleep(30)
+
+    # ── Soya (shadow) rejimi ─────────────────────────────────────────────────
+    def _shadow_record(self, symbol, verdict, direction, entry, sl, tp1, tp2=None, quality=None):
+        """Signalni soya jurnaliga yozadi (AI hukmi bilan). Xato botni to'xtatmaydi."""
+        journal = getattr(self, 'shadow', None)
+        if journal is None:
+            return None
+        now = self._utcnow()
+        try:
+            return journal.record_signal(
+                symbol=symbol, direction=direction,
+                timeframe=str(self.cfg.get('timeframe', '')),
+                entry=entry, sl=sl, tp1=tp1, tp2=tp2,
+                ai_verdict=verdict, quality_score=quality,
+                session=classify_session(now, self.cfg)['label'], now=now,
+            )
+        except Exception as e:
+            logger.warning(f"[SHADOW] {symbol} jurnalga yozilmadi: {type(e).__name__}: {e}")
+            return None
+
+    def _on_mt5_fill(self, symbol, direction, price):
+        """MT5 bitimi ochilganda (MT5Client.on_fill): haqiqiy narx va slippage jurnalga yoziladi."""
+        journal = getattr(self, 'shadow', None)
+        if journal is None:
+            return
+        try:
+            row = journal.record_fill(symbol, direction, price, now=self._utcnow())
+            if row:
+                logger.info(f"[SHADOW] {symbol} fill {price}: slippage {row['slippage_pips']} pip")
+        except Exception as e:
+            logger.warning(f"[SHADOW] Fill yozilmadi ({symbol}): {type(e).__name__}: {e}")
+
+    def _wire_shadow_hooks(self):
+        """Barcha MT5Client larga on_fill ilgagini o'rnatadi (Telegram va TradeManager)."""
+        if getattr(self, 'shadow', None) is None:
+            return
+        seen = set()
+        for owner in (getattr(self, 'telegram', None), getattr(self, 'trades', None)):
+            client = getattr(owner, 'mt5', None)
+            if client is not None and id(client) not in seen:
+                seen.add(id(client))
+                client.on_fill = self._on_mt5_fill
+
+    async def _shadow_outcome_tick(self):
+        """Ochiq soya signallarini sham high/low bo'yicha hal qiladi (WIN=+RR, LOSS=-1R).
+
+        Har simvol uchun bitta so'rov. Hal qilingan (WIN/LOSS) signallar sonini qaytaradi.
+        """
+        journal = getattr(self, 'shadow', None)
+        if journal is None:
+            return 0
+        now = self._utcnow()
+        by_symbol = {}
+        for row in await asyncio.to_thread(journal.open_signals):
+            by_symbol.setdefault(row['symbol'], []).append(row)
+        settled = 0
+        for symbol, group in by_symbol.items():
+            oldest = min(r['timestamp_utc'] for r in group)
+            try:
+                df = await self.exchange.fetch_ohlcv(symbol, '15m', limit=bars_needed(oldest, now=now))
+            except Exception as e:
+                logger.warning(f"[SHADOW] {symbol} shamlari olinmadi: {type(e).__name__}")
+                df = None
+            for row in group:
+                try:
+                    status = await asyncio.to_thread(journal.settle, row, df, now)
+                except Exception as e:
+                    logger.warning(f"[SHADOW] {symbol} hal qilinmadi: {type(e).__name__}: {e}")
+                    continue
+                if status in (SHADOW_WIN, SHADOW_LOSS):
+                    settled += 1
+        return settled
+
+    async def _shadow_loop(self):
+        """Har 5 daqiqada ochiq soya signallarini yangilaydi."""
+        while True:
+            try:
+                await self._shadow_outcome_tick()
+            except Exception as e:
+                logger.error(f"[SHADOW] Sikl xatosi: {type(e).__name__}: {e}")
+            await asyncio.sleep(300)
+
+    def _apply_evolution(self, history, settings_path='config/settings.yaml'):
+        """Genetik optimizator taklifini xavfsiz qo'llaydi (qarang: utils/optimizer_guard.py)."""
+        best_dna = self.optimizer.evolve(history)
+        suggested = round(best_dna['min_quality'], 1)
+        smc = self.cfg.setdefault('smc', {})
+        decision = decide_min_quality(
+            smc.get('min_quality', 75.0), suggested, len(history),
+            autoapply=bool(smc.get('genetic_autoapply', False)),
+        )
+        print(decision.note)
+        if decision.applied:
+            update_yaml_key(settings_path, ('smc', 'min_quality'), decision.value)
+            smc['min_quality'] = decision.value
+        return decision
 
     async def _news_loop(self):
         """Fundamental yangiliklarni kuzatish va xabar berish"""
@@ -603,6 +1171,11 @@ class GeminiBot:
                 for item in upcoming:
                     msg = self.news_watcher.format_news_alert(item)
                     await self.telegram.send(msg)
+                    for u_cid in self.telegram.get_active_user_ids():
+                        try:
+                            await self.telegram.send(msg, cid=u_cid)
+                        except Exception:
+                            pass
                     print(f"[NEWS] {item.get('event')} yuborildi.")
             except Exception as e:
                 print(f"[ERROR] News Loop: {e}")
@@ -635,20 +1208,16 @@ class GeminiBot:
                                 self.db.update_signal_result(sid, 'IGNORED (OLD)')
                                 continue
 
-                            # Joriy narxni olish (15m barqarorroq)
-                            df_price = await self.exchange.fetch_ohlcv(current_symbol, '15m', limit=2)
+                            # Signal berilgandan beri barcha 15m shamlar (high/low bo'yicha tekshiriladi)
+                            sig_ts = sig_row[6] if len(sig_row) > 6 else None
+                            df_price = await self.exchange.fetch_ohlcv(current_symbol, '15m', limit=bars_needed(sig_ts))
                             if df_price is None or df_price.empty:
                                 # Har bir muammo uchun exception otmaymiz, shunchaki keyingisiga o'tamiz
                                 continue
                             price = df_price['close'].iloc[-1]
                             
-                            result = None
-                            if side.upper() == 'BUY':
-                                if price >= tp1: result = 'WIN (TP1)'
-                                elif price <= sl: result = 'LOSS (SL)'
-                            else: # SELL
-                                if price <= tp1: result = 'WIN (TP1)'
-                                elif price >= sl: result = 'LOSS (SL)'
+                            # SL/TP ga soya bilan tegish ham hisobga olinadi; ikkalasi bir shamda bo'lsa LOSS
+                            result = evaluate_outcome(side, sl, tp1, bars_since(df_price, sig_ts))
                             
                             if result:
                                 self.db.update_signal_result(sid, result)
@@ -689,65 +1258,92 @@ class GeminiBot:
             
             await asyncio.sleep(300) # Har 5 daqiqada tekshiradi
 
-    async def _webhook_loop(self):
-        """Dashboard /webhook orqali kelgan signallarni o'qib AI tasdiqlash uchun jo'natish."""
-        queue_file = 'data/webhook_queue.json'
+    async def _process_webhook_item(self, item, now=None):
+        """Bitta webhook yozuvi: eskirganlik -> tekshiruv -> AI -> manager. Holat qaytaradi:
+        'sent' | 'stale' | 'invalid' | 'blocked' | 'rejected' | 'ai_error'."""
         from collections import namedtuple
-        from datetime import datetime
-        import json, os
+        import html
+
+        received_at = item.get('received_at') if isinstance(item, dict) else None
+        if is_stale(received_at, now):
+            logger.warning("[WEBHOOK] Eskirgan signal tashlab yuborildi.")
+            return 'stale'
+        try:
+            data = validate_signal(item, self.cfg.get('symbols', []))
+        except WebhookError as e:
+            logger.warning(f"[WEBHOOK] Signal rad etildi: {e}")
+            return 'invalid'
+
+        sym = data['symbol']
+        gate_status, gate_info = await self._book_gates(sym, data['direction'])
+        if gate_status != 'ok':
+            logger.info(f"[WEBHOOK] {sym}: kitob darvozasi to'sdi ({gate_status}).")
+            return 'blocked'
+        from types import SimpleNamespace
+        psy_status, _note, _tag = await self._psychology_gate(
+            sym, SimpleNamespace(direction=data['direction'], entry=data['entry']), None)
+        if psy_status != 'ok':
+            logger.info(f"[WEBHOOK] {sym}: psixologiya darvozasi to'sdi.")
+            return 'blocked'
+        ai_reason = None
+        if self.bot_state.get('settings', {}).get('ai_review_enabled', True):
+            logger.info(f"🤖 Webhook signal AI tahliliga yuborilmoqda: {sym}")
+            provider = self.db.get_setting("ai_provider", "GEMINI")
+            data = dict(data, book_context=self._book_context(sym, data['direction'], gate_info))
+            is_appr, raw_reason = await self.telegram.ai.evaluate_trade_signal(data, provider=provider)
+            ai_reason = html.escape(raw_reason) if raw_reason else ""
+            if parse_verdict(raw_reason) == 'error':
+                logger.warning(f"[WEBHOOK] {sym}: AI ishlamadi, signal o'tkazilmadi.")
+                return 'ai_error'
+            if not is_appr:
+                self._shadow_record(sym, 'REJECT', data['direction'], data['entry'], data['sl'],
+                                    data['tp1'], data['tp2'])
+                msg = f"❌ <b>AI RAD ETDI ({sym}):</b>\n\n{ai_reason}\n\n<i>Signal bekor qilindi (Savdoga kiritilmadi).</i>"
+                await self.telegram.send(msg)
+                return 'rejected'
+            self._shadow_record(sym, 'APPROVE', data['direction'], data['entry'], data['sl'],
+                                data['tp1'], data['tp2'], 95.0)
+        else:
+            self._shadow_record(sym, 'NO_AI', data['direction'], data['entry'], data['sl'],
+                                data['tp1'], data['tp2'], 95.0)
 
         SigObj = namedtuple('Signal', ['direction', 'entry', 'sl', 'tp1', 'tp2', 'tp3', 'quality', 'reason', 'timestamp'])
-        
+        sig_obj = SigObj(
+            direction=data['direction'],
+            entry=data['entry'],
+            sl=data['sl'],
+            tp1=data['tp1'],
+            tp2=data['tp2'],
+            tp3=data['tp3'],
+            quality=95.0,  # Pine Script signals usually high quality
+            reason=data['reason'] or 'Webhook TradingView Signal',
+            timestamp=datetime.now()
+        )
+        await self.trades.process_and_send_signal(sym, sig_obj, self.bot_state, ai_reason=ai_reason)
+        return 'sent'
+
+    async def _handle_webhook_batch(self, now=None):
+        """Navbatdagi webhook yozuvlarini qayta ishlaydi; yuborilganlar sonini qaytaradi.
+        PANIC rejimida navbatga tegmaydi (eskirganlari keyin avtomatik tashlanadi)."""
+        if self.bot_state.get('panic_request'):
+            return 0
+        sent = 0
+        for item in webhook_queue.drain():
+            try:
+                if await self._process_webhook_item(item, now) == 'sent':
+                    sent += 1
+            except Exception as e:
+                logger.error(f"[WEBHOOK] Yozuvni qayta ishlashda xato: {type(e).__name__}: {e}")
+        return sent
+
+    async def _webhook_loop(self):
+        """Dashboard /webhook orqali kelgan signallarni o'qib AI tasdiqlash uchun jo'natish."""
         while True:
             try:
-                if os.path.exists(queue_file):
-                    with open(queue_file, 'r') as f:
-                        queue = json.load(f)
-                    
-                    if queue:
-                        # Queue'ni darhol tozalash (Race condition oldini olish uchun)
-                        with open(queue_file + '.tmp', 'w') as f:
-                            json.dump([], f)
-                        os.replace(queue_file + '.tmp', queue_file)
-                        
-                        for data in queue:
-                            try:
-                                sym = data.get('symbol', 'UNKNOWN')
-                                ai_review_enabled = self.bot_state.get('settings', {}).get('ai_review_enabled', True)
-                                ai_reason = None
-                                
-                                if ai_review_enabled:
-                                    logger.info(f"🤖 Webhook signal AI tahliliga yuborilmoqda: {sym}")
-                                    provider = self.db.get_setting("ai_provider", "GEMINI")
-                                    is_appr, ai_reason = await self.telegram.ai.evaluate_trade_signal(data, provider=provider)
-                                    if not is_appr:
-                                        msg = f"❌ <b>AI RAD ETDI ({sym}):</b>\n\n{ai_reason}\n\n<i>Signal bekor qilindi (Savdoga kiritilmadi).</i>"
-                                        await self.telegram.send(msg)
-                                        continue
-                                
-                                # Dummy Signal obyekti yaratamiz (manager.py qabul qilishi uchun)
-                                sig_obj = SigObj(
-                                    direction=data.get('direction', 'buy'),
-                                    entry=float(data.get('entry', 0.0)),
-                                    sl=float(data.get('sl', 0.0)),
-                                    tp1=float(data.get('tp1', data.get('tp', 0.0))),
-                                    tp2=float(data.get('tp2', data.get('tp', 0.0))),
-                                    tp3=float(data.get('tp3', data.get('tp', 0.0))),
-                                    quality=95.0, # Pine Script signals usually high quality
-                                    reason=data.get('reason', 'Webhook TradingView Signal'),
-                                    timestamp=datetime.now()
-                                )
-                                
-                                # Telegramga yuborish
-                                await self.trades.process_and_send_signal(sym, sig_obj, self.bot_state, ai_reason=ai_reason)
-                                
-                            except Exception as item_err:
-                                logger.error(f"Webhook yozuvida xato: {item_err}")
-                                
+                await self._handle_webhook_batch()
             except Exception as e:
-                pass # Queue o'qish xatosi (ignore)
-            
-            await asyncio.sleep(2) # 2 soniyada bir tekshiradi
+                logger.error(f"[WEBHOOK] Navbat xatosi: {type(e).__name__}: {e}")
+            await asyncio.sleep(2)  # 2 soniyada bir tekshiradi
 
 
     async def _heartbeat_loop(self):
@@ -785,36 +1381,89 @@ class GeminiBot:
 
             logger.debug("[HEARTBEAT] OK")
 
+    async def _alert_hit(self, key, sym, target, state, now):
+        """True: daraja kesib o'tildi/yetildi; False: yo'q; None: narx olinmadi.
+
+        Birinchi kuzatuvda narx qaysi tomonda ekani eslab qolinadi (`state`). Keyingi
+        tekshiruvlarda oxirgi tekshiruvdan beri 1 daqiqalik shamlarning high/low i
+        qaraladi: soya bilan tegish va gap ham ushlanadi. Narx darajaning 0.1% ichida
+        bo'lsa ham (avvalgidek) ishga tushadi.
+        """
+        bars = None
+        try:
+            bars = await self.exchange.fetch_ohlcv(sym, '1m', limit=10)
+        except Exception:
+            bars = None
+        if bars is not None and not bars.empty and 'close' in bars.columns:
+            price = float(bars['close'].iloc[-1])
+        else:
+            bars = None
+            price = float(self.bot_state.get('symbols', {}).get(sym, {}).get('price', 0) or 0)
+        if price <= 0 or target <= 0:
+            return None
+        near = abs(price - target) / target < 0.001
+        prev = state.get(key)
+        if prev is None:
+            state[key] = {'side': 'above' if price > target else 'below', 'ts': now}
+            return near or price == target
+        hi = lo = price
+        if bars is not None:
+            recent = bars_since(bars, prev['ts'] - pd.Timedelta(minutes=1))
+            if recent is not None and len(recent):
+                if 'high' in recent.columns:
+                    hi = max(hi, float(recent['high'].max()))
+                if 'low' in recent.columns:
+                    lo = min(lo, float(recent['low'].min()))
+        crossed = (prev['side'] == 'below' and hi >= target) or (prev['side'] == 'above' and lo <= target)
+        prev['ts'] = now
+        return crossed or near
+
+    async def _check_price_alerts(self, now=None):
+        """Barcha price alertlarni bir marta tekshiradi (testlanadigan, tsiklsiz)."""
+        now = pd.Timestamp.now(tz='UTC') if now is None else pd.Timestamp(now)
+        state = self.__dict__.setdefault('_alert_state', {})
+        live = set()
+        for uid, alerts in list(self.telegram.price_alerts.items()):
+            remaining = []
+            for alert in alerts:
+                try:
+                    sym, target_price, direction = alert
+                    key = (uid, sym, float(target_price), direction)
+                    live.add(key)
+                    hit = await self._alert_hit(key, sym, float(target_price), state, now)
+                except Exception as e:
+                    logger.error(f"[ALERT] {alert} tekshirishda xato: {e}")
+                    remaining.append(alert)
+                    continue
+                if not hit:
+                    remaining.append(alert)
+                    continue
+                state.pop(key, None)
+                curr_p = self.bot_state.get('symbols', {}).get(sym, {}).get('price', 0) or target_price
+                msg = (
+                    f"🔔 <b>PRICE ALERT!</b>\n\n"
+                    f"Instrument: <b>{sym}</b>\n"
+                    f"Belgilangan narx: <code>{target_price}</code>\n"
+                    f"Joriy narx: <code>{curr_p:.5g}</code>\n\n"
+                    f"<i>Alert avtomatik o'chirildi.</i>"
+                )
+                await self.telegram.send(msg, cid=uid)
+            self.telegram.price_alerts[uid] = remaining
+        for k in list(state):
+            if k not in live:
+                state.pop(k, None)
+
     async def _price_alert_loop(self):
-        """Sprint 3 #1: Price Alert — har 30 soniyada narxlarni tekshirish."""
+        """Price Alert: har 30 soniyada daraja kesib o'tilganini tekshirish."""
         while True:
             try:
                 await asyncio.sleep(30)
-                for uid, alerts in list(self.telegram.price_alerts.items()):
-                    remaining = []
-                    for (sym, target_price, direction) in alerts:
-                        curr_p = self.bot_state.get('symbols', {}).get(sym, {}).get('price', 0)
-                        if curr_p <= 0:
-                            remaining.append((sym, target_price, direction))
-                            continue
-                        triggered = abs(curr_p - target_price) / target_price < 0.001  # 0.1% ichida
-                        if triggered:
-                            msg = (
-                                f"🔔 <b>PRICE ALERT!</b>\n\n"
-                                f"Instrument: <b>{sym}</b>\n"
-                                f"Belgilangan narx: <code>{target_price}</code>\n"
-                                f"Joriy narx: <code>{curr_p:.5g}</code>\n\n"
-                                f"<i>Alert avtomatik o'chirildi.</i>"
-                            )
-                            await self.telegram.send(msg, cid=uid)
-                            # Alert trigger bo'lgandan keyin o'chiriladi
-                        else:
-                            remaining.append((sym, target_price, direction))
-                    self.telegram.price_alerts[uid] = remaining
+                await self._check_price_alerts()
             except Exception as e:
                 logger.error(f"[ALERT LOOP] Xato: {e}")
 
     async def run(self):
+        self._wire_shadow_hooks()
         # Telegram pollingni birinchi va alohida ishga tushiramiz
         tasks = [
             self.telegram.poll_updates(self.bot_state),
@@ -823,7 +1472,10 @@ class GeminiBot:
             self._monitor_loop(),
             self._webhook_loop(),
             self._heartbeat_loop(),
-            self._price_alert_loop()
+            self._price_alert_loop(),
+            self._session_reminder_loop(),
+            self._shadow_loop(),
+            self._dashboard_state_loop(),
         ]
         print("[SYSTEM] Barcha oqimlar (o'zaro bog'liq bo'lmagan) ishga tushirilmoqda...")
         await asyncio.gather(*tasks)

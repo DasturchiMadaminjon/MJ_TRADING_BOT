@@ -93,3 +93,15 @@ dist/
 
 pytest_out.txt
 PATCH_*.diff
+.venv*/
+*.pyc
+data/
+vector_db/
+bilim_bazasi/
+*.zip
+*.key
+*.pem
+*.jks
+*.keystore
+*.bak
+local.properties

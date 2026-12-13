@@ -5,6 +5,26 @@ from datetime import datetime, timezone, timedelta
 
 logger = logging.getLogger(__name__)
 
+# MT5 kuzatuvdagi bitimlar: kalit (login, ticket). Ticket raqami har broker serverida alohida
+# sanaladi, shuning uchun ikki hisobda bir xil ticket bo'lishi mumkin.
+MT5_TRADES_DDL = '''
+    CREATE TABLE IF NOT EXISTS mt5_trades (
+        ticket INTEGER NOT NULL,
+        login INTEGER NOT NULL DEFAULT 0,
+        symbol TEXT,
+        direction TEXT,
+        entry REAL,
+        sl REAL,
+        tp1 REAL,
+        tp2 REAL,
+        initial_volume REAL,
+        tp1_done INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (login, ticket)
+    )
+'''
+
+
 class DatabaseManager:
     def __init__(self, db_path=None):
         if not db_path:
@@ -24,16 +44,14 @@ class DatabaseManager:
         import time
         max_retries = 5
         for attempt in range(max_retries):
+            conn = None
             try:
                 conn = self._get_conn()
                 cursor = conn.cursor()
                 cursor.execute(query, params)
                 if is_fetch:
-                    res = cursor.fetchall()
-                    conn.close()
-                    return res
+                    return cursor.fetchall()
                 conn.commit()
-                conn.close()
                 return True
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower() and attempt < max_retries - 1:
@@ -44,10 +62,13 @@ class DatabaseManager:
             except Exception as e:
                 logger.error(f"Database Query Error: {e}")
                 return None
+            finally:
+                if conn is not None:
+                    conn.close()  # xato bo'lganda ham ulanish yopiladi
 
 
     def _init_db(self):
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        os.makedirs(os.path.dirname(self.db_path) or ".", exist_ok=True)
         conn = self._get_conn()
         try:
             cursor = conn.cursor()
@@ -142,20 +163,8 @@ class DatabaseManager:
             ''')
 
             # ── MT5 Aktiv Savdolar (Auto-Breakeven & Partial Close) ────────
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS mt5_trades (
-                    ticket INTEGER PRIMARY KEY,
-                    symbol TEXT,
-                    direction TEXT,
-                    entry REAL,
-                    sl REAL,
-                    tp1 REAL,
-                    tp2 REAL,
-                    initial_volume REAL,
-                    tp1_done INTEGER DEFAULT 0,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
+            cursor.execute(MT5_TRADES_DDL)
+            self._migrate_mt5_trades_login(conn)
 
             # ✅ SQLite INDEX — Migratsiyadan KEYIN (ustunlar tayyor bo'lganida)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_sig_timestamp ON signals(timestamp)")
@@ -171,34 +180,101 @@ class DatabaseManager:
         finally:
             conn.close()
 
+    def _migrate_mt5_trades_login(self, conn) -> None:
+        """Eski `mt5_trades` (yagona kalit: ticket, hisob ustuni yo'q) ni (login, ticket) kalitiga o'tkazadi.
+
+        Eski qatorlar o'sha paytdagi faol hisobga (`mt5_login`) yoziladi: ular shu hisobda ochilgan.
+        Faol hisob noma'lum bo'lsa login = 0 ("noma'lum": monitor uni ulangan hisobniki deb qaraydi).
+        Hammasi bitta tranzaksiyada: xato bo'lsa eski jadval o'zgarishsiz qoladi.
+        """
+        try:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(mt5_trades)")]
+            if not cols or "login" in cols:
+                return
+            legacy_login = 0
+            try:
+                row = conn.execute("SELECT value FROM stats WHERE key = 'mt5_login'").fetchone()
+                legacy_login = self._login_from(row[0]) if row else 0
+            except sqlite3.Error:
+                legacy_login = 0
+            conn.commit()  # ochiq tranzaksiya qolmasin: DDL ni bitta BEGIN ichida bajaramiz
+            conn.execute("BEGIN")
+            conn.execute("ALTER TABLE mt5_trades RENAME TO mt5_trades_legacy")
+            conn.execute(MT5_TRADES_DDL)
+            conn.execute(
+                "INSERT INTO mt5_trades (ticket, login, symbol, direction, entry, sl, tp1, tp2, "
+                "initial_volume, tp1_done, created_at) "
+                "SELECT ticket, ?, symbol, direction, entry, sl, tp1, tp2, initial_volume, "
+                "tp1_done, created_at FROM mt5_trades_legacy",
+                (legacy_login,),
+            )
+            conn.execute("DROP TABLE mt5_trades_legacy")
+            conn.commit()
+            logger.info("mt5_trades migratsiya: hisob raqami ustuni qo'shildi (login=%s)", legacy_login)
+        except Exception as e:
+            conn.rollback()
+            logger.error("mt5_trades migratsiya xatosi (eski jadval o'zgarmadi): %s", e)
+
+    @staticmethod
+    def _login_from(raw) -> int:
+        """Hisob raqamini butun songa aylantiradi; noto'g'ri/bo'sh qiymat -> 0 (noma'lum)."""
+        text = "" if raw is None else str(raw).strip()
+        return int(text) if text.isascii() and text.isdigit() else 0
+
+    def _trade_login(self, login=None) -> int:
+        """Bitim yozuvi uchun hisob raqami: berilmasa faol hisob (`mt5_login` sozlamasi)."""
+        raw = self.get_setting("mt5_login", "") if login is None else login
+        return self._login_from(raw)
+
     # ── MT5 Aktiv Savdolar ─────────────────────────────────────────────────────
-    def add_mt5_trade(self, ticket: int, symbol: str, direction: str, entry: float, sl: float, tp1: float, tp2: float, volume: float):
+    def add_mt5_trade(self, ticket: int, symbol: str, direction: str, entry: float, sl: float, tp1: float, tp2: float, volume: float, login=None):
+        """Kuzatuvga bitim qo'shadi. `login` berilmasa faol hisob raqami yoziladi."""
         query = (
             "INSERT OR REPLACE INTO mt5_trades "
-            "(ticket, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)"
+            "(ticket, login, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)"
         )
-        self._execute_query(query, (int(ticket), symbol, direction, float(entry), float(sl), float(tp1), float(tp2), float(volume)))
+        self._execute_query(query, (int(ticket), self._trade_login(login), symbol, direction, float(entry), float(sl), float(tp1), float(tp2), float(volume)))
 
-    def get_active_mt5_trades(self) -> list:
-        rows = self._execute_query(
-            "SELECT ticket, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done FROM mt5_trades",
-            (), is_fetch=True
-        ) or []
+    def get_active_mt5_trades(self, login=None) -> list:
+        """Kuzatuvdagi bitimlar. `login` berilsa: shu hisobniki + hisobi noma'lum (0) qatorlar."""
+        sql = (
+            "SELECT ticket, login, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done "
+            "FROM mt5_trades"
+        )
+        params: tuple = ()
+        if login is not None:
+            sql += " WHERE login = ? OR login = 0"
+            params = (self._trade_login(login),)
+        rows = self._execute_query(sql + " ORDER BY ticket, login", params, is_fetch=True) or []
         return [
             {
-                "ticket": r[0], "symbol": r[1], "direction": r[2],
-                "entry": r[3], "sl": r[4], "tp1": r[5], "tp2": r[6],
-                "initial_volume": r[7], "tp1_done": bool(r[8]),
+                "ticket": r[0], "login": r[1], "symbol": r[2], "direction": r[3],
+                "entry": r[4], "sl": r[5], "tp1": r[6], "tp2": r[7],
+                "initial_volume": r[8], "tp1_done": bool(r[9]),
             }
             for r in rows
         ]
 
-    def mark_mt5_tp1_done(self, ticket: int):
-        self._execute_query("UPDATE mt5_trades SET tp1_done = 1 WHERE ticket = ?", (int(ticket),))
+    def mark_mt5_tp1_done(self, ticket: int, login=None):
+        """TP1 bajarildi. `login` berilmasa shu ticket barcha hisoblarda belgilanadi (eski xatti-harakat)."""
+        if login is None:
+            self._execute_query("UPDATE mt5_trades SET tp1_done = 1 WHERE ticket = ?", (int(ticket),))
+        else:
+            self._execute_query(
+                "UPDATE mt5_trades SET tp1_done = 1 WHERE ticket = ? AND login = ?",
+                (int(ticket), self._trade_login(login)),
+            )
 
-    def delete_mt5_trade(self, ticket: int):
-        self._execute_query("DELETE FROM mt5_trades WHERE ticket = ?", (int(ticket),))
+    def delete_mt5_trade(self, ticket: int, login=None):
+        """Kuzatuvdan o'chiradi. `login` berilmasa shu ticket barcha hisoblardan o'chadi (eski xatti-harakat)."""
+        if login is None:
+            self._execute_query("DELETE FROM mt5_trades WHERE ticket = ?", (int(ticket),))
+        else:
+            self._execute_query(
+                "DELETE FROM mt5_trades WHERE ticket = ? AND login = ?",
+                (int(ticket), self._trade_login(login)),
+            )
 
     # ── Signallar ──────────────────────────────────────────────────────────────
     def add_signal(self, time_str, symbol, direction, entry, sl, tp1, quality, reason, sig_hash=None):
@@ -211,29 +287,75 @@ class DatabaseManager:
         query = "SELECT id, symbol, direction, entry, sl, tp1, timestamp FROM signals WHERE result = 'PENDING'"
         return self._execute_query(query, (), is_fetch=True)
 
-    def update_signal_result(self, sig_id, result):
-        query = "UPDATE signals SET result = ? WHERE id = ?"
-        self._execute_query(query, (result, sig_id))
+    # ── Natija nomlari va R qiymati ────────────────────────────────────────────
+    @staticmethod
+    def _result_class(result) -> str:
+        """'WIN', 'WIN (TP1)', 'tp' ... -> 'WIN'; 'LOSS (SL)' -> 'LOSS'; 'SKIP'; 'OTHER'."""
+        r = str(result or '').strip().upper()
+        if r.startswith('WIN') or r.startswith('TP'):
+            return 'WIN'
+        if r.startswith('LOSS') or r.startswith('SL'):
+            return 'LOSS'
+        if r.startswith('SKIP'):
+            return 'SKIP'
+        return 'OTHER'
 
-    def mark_signal_result(self, sig_hash: str, result: str):
+    @staticmethod
+    def _r_multiple(entry, sl, tp1):
+        """TP1 ga yetganda olinadigan R (foyda / risk). Ma'lumot yetmasa None."""
+        try:
+            risk = abs(float(entry) - float(sl))
+            reward = abs(float(tp1) - float(entry))
+        except (TypeError, ValueError):
+            return None
+        return round(reward / risk, 2) if risk > 0 else None
+
+    def _result_r(self, result, entry, sl, tp1, legacy_win: float) -> float:
+        cls = self._result_class(result)
+        if cls == 'WIN':
+            r = self._r_multiple(entry, sl, tp1)
+            return r if r is not None else legacy_win
+        if cls == 'LOSS':
+            return -1.0
+        return 0.0
+
+    def update_signal_result(self, sig_id, result):
+        rows = self._execute_query(
+            "SELECT entry, sl, tp1 FROM signals WHERE id = ?", (sig_id,), is_fetch=True)
+        pnl = 0.0
+        if rows:
+            entry, sl, tp1 = rows[0]
+            pnl = self._result_r(result, entry, sl, tp1, legacy_win=1.5)
+        query = "UPDATE signals SET result = ?, realized_pnl = ? WHERE id = ?"
+        self._execute_query(query, (result, pnl, sig_id))
+
+    def mark_signal_result(self, sig_hash: str, result: str) -> bool:
         """
         Sprint 2: TP/SL/Skip natijasini sig_hash orqali belgilash.
         result: 'tp' | 'sl' | 'skip'
+
+        Faqat PENDING signal belgilanadi: ikkinchi bosish yoki monitor allaqachon
+        natija bergan signal e'tiborsiz qoldiriladi (False qaytadi), tarixga ikki
+        marta yozilmaydi. R qiymati signalning haqiqiy TP1/SL masofasidan olinadi.
         """
         result_map = {'tp': 'WIN', 'sl': 'LOSS', 'skip': 'SKIP'}
         db_result = result_map.get(result.lower(), result.upper())
-        pnl = 2.0 if db_result == 'WIN' else (-1.0 if db_result == 'LOSS' else 0.0)
-        query = "UPDATE signals SET result = ?, realized_pnl = ? WHERE sig_hash = ?"
-        self._execute_query(query, (db_result, pnl, sig_hash))
         rows = self._execute_query(
-            "SELECT symbol, direction, entry FROM signals WHERE sig_hash = ?",
+            "SELECT id, symbol, direction, entry, sl, tp1 FROM signals "
+            "WHERE sig_hash = ? AND result = 'PENDING' ORDER BY id DESC LIMIT 1",
             (sig_hash,), is_fetch=True)
-        if rows:
-            sym, direction, entry = rows[0]
-            self.add_history(
-                datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M'),
-                sym, direction == 'BUY', entry, db_result, pnl
-            )
+        if not rows:
+            return False
+        sig_id, sym, direction, entry, sl, tp1 = rows[0]
+        pnl = self._result_r(db_result, entry, sl, tp1, legacy_win=2.0)
+        self._execute_query(
+            "UPDATE signals SET result = ?, realized_pnl = ? WHERE id = ? AND result = 'PENDING'",
+            (db_result, pnl, sig_id))
+        self.add_history(
+            datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M'),
+            sym, direction == 'BUY', entry, db_result, pnl
+        )
+        return True
 
     # ── Sprint 2: Bugungi signallar ────────────────────────────────────────────
     def get_today_signals(self) -> list:
@@ -248,6 +370,33 @@ class DatabaseManager:
                  'entry': r[3], 'sl': r[4], 'tp1': r[5],
                  'quality': r[6], 'result': r[7]} for r in rows]
 
+    def delete_settings_by_prefix(self, prefix: str) -> int:
+        """`prefix` bilan boshlanadigan sozlamalarni o'chiradi; o'chirilganlar sonini qaytaradi.
+
+        Parametrlangan so'rov (substr bilan): prefiksdagi `_` va `%` belgilari maxsus emas.
+        """
+        if not prefix:
+            return 0
+        rows = self._execute_query(
+            "SELECT COUNT(*) FROM stats WHERE substr(key, 1, ?) = ?",
+            (len(prefix), prefix), is_fetch=True)
+        count = int(rows[0][0]) if rows else 0
+        if count:
+            self._execute_query(
+                "DELETE FROM stats WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
+        return count
+
+    # ── Savdo jurnali (kitob: barcha savdolarni yozib boring) ───────────────────
+    def get_signal_journal(self, days: int = 30) -> list:
+        """So'nggi `days` kundagi hamma signallar (eskidan yangiga), natijasi bilan."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M')
+        query = ("SELECT id, time, symbol, direction, entry, sl, tp1, quality, reason, "
+                 "result, realized_pnl FROM signals WHERE time >= ? ORDER BY id ASC")
+        rows = self._execute_query(query, (cutoff,), is_fetch=True) or []
+        keys = ('id', 'time', 'symbol', 'direction', 'entry', 'sl', 'tp1', 'quality',
+                'reason', 'result', 'realized_pnl')
+        return [dict(zip(keys, r)) for r in rows]
+
     # ── Sprint 2: Oylik va haftalik P&L ────────────────────────────────────────
     def get_period_pnl(self, days: int = 30) -> dict:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M')
@@ -258,11 +407,11 @@ class DatabaseManager:
         tp = sl = skip = 0
         total_r = 0.0
         for row in rows:
-            res = str(row[0]).upper()
+            cls = self._result_class(row[0])
             pnl = float(row[1] or 0)
-            if res == 'WIN':   tp += 1
-            elif res == 'LOSS': sl += 1
-            elif res == 'SKIP': skip += 1
+            if cls == 'WIN':   tp += 1
+            elif cls == 'LOSS': sl += 1
+            elif cls == 'SKIP': skip += 1
             total_r += pnl
 
         total = tp + sl
@@ -505,3 +654,26 @@ class DatabaseManager:
             "UPDATE subscription_payments SET status = ? WHERE id = ?",
             (status, int(pay_id))
         )
+
+    def delete_user(self, user_id: str) -> None:
+        uid = str(user_id)
+        self._execute_query("DELETE FROM subscription_payments WHERE user_id = ?", (uid,))
+        self._execute_query("DELETE FROM users WHERE user_id = ?", (uid,))
+
+    def delete_all_users(self, exclude_ids: list = None) -> int:
+        excl = [str(x) for x in (exclude_ids or []) if str(x)]
+        conn = self._get_conn()
+        try:
+            cur = conn.cursor()
+            if excl:
+                ph = ",".join("?" for _ in excl)
+                cur.execute(f"DELETE FROM subscription_payments WHERE user_id NOT IN ({ph})", excl)
+                cur.execute(f"DELETE FROM users WHERE user_id NOT IN ({ph})", excl)
+            else:
+                cur.execute("DELETE FROM subscription_payments")
+                cur.execute("DELETE FROM users")
+            deleted = cur.rowcount if cur.rowcount is not None else 0
+            conn.commit()
+            return int(deleted)
+        finally:
+            conn.close()

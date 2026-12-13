@@ -21,6 +21,21 @@ SESSION_PATH = os.path.join("data", "mj_reader")
 _ACTIVE_CLIENTS = {}
 
 
+def secure_session_file(path_base=None) -> None:
+    """Telethon sessiya fayli Telegram hisobiga to'liq kirish beradi (parolsiz).
+    Faqat egasi o'qiy olsin: chmod 600. Windows da ruxsatlar ACL orqali (chmod ta'sirsiz)."""
+    if os.name == "nt":
+        return
+    base = SESSION_PATH if path_base is None else path_base
+    for suffix in (".session", ".session-journal"):
+        path = base + suffix
+        try:
+            if os.path.exists(path):
+                os.chmod(path, 0o600)
+        except OSError as e:
+            logger.warning(f"Sessiya fayli ruxsatini o'zgartirib bo'lmadi: {type(e).__name__}")
+
+
 def get_tg_api_credentials() -> Tuple[Optional[int], str]:
     """'.env' yoki muhitdan TG_API_ID va TG_API_HASH ni o'qish."""
     api_id_raw = os.getenv("TG_API_ID", "").strip()
@@ -96,6 +111,7 @@ async def start_phone_login(uid: str, phone: str) -> Tuple[bool, str]:
     os.makedirs("data", exist_ok=True)
     client = TelegramClient(SESSION_PATH, api_id, api_hash)
     await client.connect()
+    secure_session_file()
     if await client.is_user_authorized():
         await client.disconnect()
         return True, "ALREADY_AUTH"
@@ -118,6 +134,7 @@ async def finish_phone_login(uid: str, code: str = "", password: str = "") -> Tu
             clean_code = re.sub(r"\D", "", code)
             await client.sign_in(phone=ctx["phone"], code=clean_code, phone_code_hash=ctx["hash"])
         await client.disconnect()
+        secure_session_file()
         _ACTIVE_CLIENTS.pop(uid, None)
         return True, "✅ Telegram o'quvchi sessiyasi muvaffaqiyatli ulandi!"
     except SessionPasswordNeededError:
@@ -142,6 +159,7 @@ async def fetch_channel_messages(channel_ref: str, limit: int = 50) -> Tuple[boo
     client = TelegramClient(SESSION_PATH, api_id, api_hash)
     try:
         await client.connect()
+        secure_session_file()
         if not await client.is_user_authorized():
             return False, "NEED_LOGIN"
 

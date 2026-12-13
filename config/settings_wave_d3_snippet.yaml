@@ -1,0 +1,21 @@
+# D3 to'lqini (v27.5 dan ko'chirilganlar): ixtiyoriy sozlamalar namunasi. Bu fayl bot tomonidan O'QILMAYDI.
+# Hammasi kodda standart qiymatga ega: settings.yaml ga qo'shmasangiz ham bot ishlaydi.
+# Kerakli bo'limni o'zingizning config/settings.yaml ga ko'chiring. Batafsil: YORIQNOMA.md, 10-bo'lim.
+
+risk:
+  psychology:                    # Psixologiya himoyasi (ketma-ket zarar, overtrading, FOMO)
+    mode: warn                   # off | warn (sukut: signal o'tadi, "Asos"da ⚠ belgi) | block (signal to'xtatiladi)
+    max_consecutive_losses: 2    # ketma-ket shuncha zarardan keyin (0 = o'chiq)
+    streak_window_hours: 12      # zarar seriyasi shu soatdan keyin o'zi nollanadi (v27.5 da nollanmasdi)
+    max_daily_trades: 6          # kuniga shuncha signaldan keyin (0 = o'chiq; UTC kun)
+    max_chase_atr: 1.5           # narx Fibo kirish zonasidan shuncha ATR uzoqlashgan bo'lsa FOMO (0 = o'chiq)
+
+smc:
+  tp_mode: rr                    # rr (sukut: tp1/2/3_mult) | fibo (TP1 = 1.272, TP2 = 1.618 kengayish)
+  fibo_tp_max_rr: 6.0            # fibo TP2 shu RR dan uzoq bo'lsa, rr rejimiga qaytadi
+  asian_sweep: false             # true: haqiqiy Osiyo diapazoni (00-05 UTC) sweepi signal triggeri
+  session_bonus: false           # true: London/NY killzone +10, NY Lunch -5 sifat balli (UTC oynalar)
+
+# MT5 haftalik byudjetni savdo OLDIDAN tekshirish bazadagi sozlamalar bilan boshqariladi (yangi kalit yo'q):
+#   python scripts/risk_guard_settings.py weekly_dd 6      # haftalik limit % (0 = o'chiq)
+#   python scripts/risk_guard_settings.py precheck 0       # kunlik VA haftalik oldindan tekshiruvni o'chirish
