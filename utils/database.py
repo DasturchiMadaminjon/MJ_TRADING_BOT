@@ -676,4 +676,4 @@ class DatabaseManager:
             conn.commit()
             return int(deleted)
         finally:
-            conn.close()
+            conn.close()

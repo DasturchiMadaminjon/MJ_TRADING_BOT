@@ -1504,4 +1504,4 @@ class MT5Client:
                 results.append({**entry, **res})
         finally:
             self.restore_active_account()
-        return results
+        return results
