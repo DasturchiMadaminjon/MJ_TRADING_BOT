@@ -105,3 +105,4 @@ bilim_bazasi/
 *.keystore
 *.bak
 local.properties
+static/charts/*.png
