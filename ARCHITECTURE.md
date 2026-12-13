@@ -40,6 +40,7 @@ Titan V27.2 modulli va asinxron arxitekturaga ega bo'lib, Python 3.9+ va `asynci
 - **`utils/smc_fibo_patterns.py`** (D3, v27.5 dan): `detect_engulfing`, `detect_order_blocks`, `calc_fibo_engulfing_levels` (0.382-0.786 zona, TP 1.272/1.618). `GeminiIndicator._targets` va `bot._chase_distance` ishlatadi.
 - **`utils/smc_sessions.py`** (D3, v27.5 dan): `get_session_info` (UTC: London 07-10, NY 12-15, Osiyo 00-05, NY Lunch 16-18), `current_session` (v27.5 bot.py import qilgan, lekin modulda yo'q edi), `detect_asian_sweep` (oxirgi 20 sham, moslik uchun), `detect_asian_range_sweep` (haqiqiy 00-05 UTC oyna). `GeminiIndicator._asian_flags/_session_bonus` ishlatadi. DIQQAT: `utils/sessions.py` (sizning UZT killzone filtringiz) bilan London oynasi mos emas: ular alohida maqsadlar uchun.
 - **`utils/profit_probability.py`** va **`scripts/profit_probability.py`** (D3): foyda ehtimoli (sof funksiyalar + CLI). `breakeven_win_rate`, `expectancy_r`, `wilson_interval`, `prob_profit` (aniq binomial), `bootstrap_summary`, `simulate_equity` (Monte-Karlo, drawdown limitiga yetish ehtimoli), `assess`, `scenario_table`. Ma'lumot manbai: `ShadowJournal.closed_r_values`.
+- **`utils/backtest_r.py`** va **`scripts/backtest_r.py`** (D4.14): R-asosli backtest. `resolve_trade` (SL birinchi, timeout = mark-to-market), `make_trade`/`Trade.r_net` (xarajat bps -> R), `collect_trades` (bitta savdo, HTF faqat yopilgan sham), `split_chronological`, `summarize` (`profit_probability.assess`), `verdict`, `build_report`. Tarmoq/Telegram yo'q; CLI `yahoo|ccxt|csv`.
 - **`core/indicator.py`** (D3): `_targets(direction, price, risk, mults, low, high, counter)` -> TP1/2/3 (`smc.tp_mode: rr|fibo`), `_asian_flags` (`smc.asian_sweep`), `_session_bonus` (`smc.session_bonus`). Uchalasi sukut o'chiq.
 - **`utils/risk_guard.py`** (D3 qo'shimcha): `week_budget_check(week_pnl, base, limit_pct, new_risk)` — `day_budget_check` ning haftalik ko'zgusi; `MT5Client.open_trade` kunlik byudjetdan keyin chaqiradi.
 
@@ -164,6 +165,7 @@ Har bir yangi funksiya quyidagi qatlamlar orqali o'tadi:
 | 2026-12-13 | D4.11: `tests/test_requirements_file_valid.py`: requirements.txt qatorlari parse bo'lishi va marker o'zgaruvchisi paket nomi bo'lmasligi shart (yolg'iz `sys_platform ==win32` qatori pip'ni yiqitgan edi) | Claude |
 | 2026-12-13 | D4.12: `tests/test_telegram_multi_account.py`: soxta `FakeDB.add_mt5_trade` haqiqiy imzoga (`login=None`) moslandi; 1-Click testlari bitim faol hisob logini bilan yozilishini ham tekshiradi | Claude |
 | 2026-12-14 | D4.13: `utils/position_sizer.py`: USD/CHF va USD/CAD ga `pip_value_quote` (kursga bog'liq pip qiymati, USD/JPY kabi); `tests/test_position_sizer_usd_quote.py` | Claude |
+| 2026-12-14 | D4.14: `utils/backtest_r.py`, `scripts/backtest_r.py` (R-asosli backtest), `pytest.ini` (`asyncio_default_fixture_loop_scope`); `tests/test_backtest_r.py`, `tests/test_backtest_r_cli.py`, `tests/test_pytest_ini.py` | Claude |
 
 ---
 *Titan V27.2 - Barqarorlik, Professionalizm va Yuqori Sifat uchun yaratilgan.*

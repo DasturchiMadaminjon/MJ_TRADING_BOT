@@ -1,3 +1,28 @@
+# D4.14 — Halol R-asosli backtest va pytest.ini (2026-12-14)
+
+| O'zgarish | Tafsilot |
+|---|---|
+| Maqsad | "Bot foyda keltirish ehtimoli" hozir o'lchanmagan: soya jurnalida yopilgan signal 0 ta (`profit_probability.py` -> "yetarli emas"). Eski `backtest_100_signals.py` faqat win-rate beradi, R, xarajat va barqarorlikni hisobga olmaydi. Yangi backtest botning O'Z indikatori bilan tarixiy ma'lumotdan R-natija, kutilma va ishonch oralig'ini chiqaradi |
+| Yangi | `utils/backtest_r.py` (sof funksiyalar), `scripts/backtest_r.py` (CLI), `tests/test_backtest_r.py` (54), `tests/test_backtest_r_cli.py` (21) |
+| Qoidalar | 1) SL va TP bir shamda ham tegilsa SL (soya jurnali `utils.outcome` bilan bir xil, tasodifiy yo'llarda solishtirib tekshirilgan). 2) TP = +RR, SL = -1R, timeout (50 sham) yopilish narxida mark-to-market R oladi, "g'alaba" sanalmaydi. 3) Bir vaqtda BITTA savdo (+ ixtiyoriy `--cooldown`): ketma-ket shamlarda bir xil setup qayta sanalmaydi. 4) Xarajat `--cost-bps` (aylana, standart 10) SL masofasiga bo'linib R ga o'tkaziladi: tor SL da xarajat R da katta. 5) HTF faqat YOPILGAN shamlardan (look-ahead yo'q). 6) Oyna aynan oxirgi 200 sham, kirish signal shamining yopilishida, natija KEYINGI shamlardan |
+| Xulosa | Savdolar vaqt bo'yicha ikki yarimga bo'linadi. "USTUNLIK BELGISI BOR" faqat: n >= 30, umumiy sof kutilma > 0, ikkala yarim > 0 va bootstrap 95% oraliqning quyi chegarasi > 0 bo'lsa. Aks holda "YETARLI EMAS" / "USTUNLIK ISBOTLANMAGAN" / "BARQAROR EMAS" |
+| Manbalar | `--source yahoo` (jonli bot qatlami, 15m uchun ~60 kun), `ccxt` (Binance ochiq ma'lumoti, kalit kerak emas), `csv` (`--csv-dir/EUR_USD.csv`). Sozlamadan faqat `symbols`, `timeframe`, `smc`, `mtf` o'qiladi; Telegram yo'q, `.env` o'qilmaydi, maxfiy qiymat chiqmaydi (testda tekshirilgan) |
+| pytest.ini | `asyncio_default_fixture_loop_scope = function` (pytest-asyncio ogohlantirishini yopadi, kelajakdagi standart o'zgarishidan himoya). `tests/test_pytest_ini.py` (2): fayl va qiymat to'g'riligi. Sandboxda ogohlantirishning o'zi ko'rinmagan edi, sarlavhada `asyncio_default_fixture_loop_scope=function` chiqishi tasdiqlandi; yo'qolganini o'z mashinangizda tekshiring |
+| Tekshiruv | Mutatsiya: 14 ta ataylab xato (SL/TP tartibi, timeout narxi, xarajat bo'linmasi, HTF yopilmagan sham, look-ahead oyna, bir vaqtda ko'p savdo, sifat filtri, signal vaqti, yarim/CI/namuna shartlari, saralash, sell darajasi, ochiq savdo) — 14 tasi ham testlar tomonidan ushlandi (3 tasi birinchi urinishda o'tib ketgan edi, uchta test qo'shildi). black/flake8/mypy --strict (yangi fayllarda) toza. Sandbox: pytest 1510 o'tdi + 2 skip (sizning fayllaringiz bilan 1533), unittest 603 OK |
+| Cheklov | Bu O'TMISH baho: parametrlar shu davrda tanlangan bo'lsa natija ortiqcha yaxshi chiqadi, shuning uchun boshqa davrda tekshiring. Yahoo 15m ~60 kun = ~4000 sham: 30 ta savdoga yetmasligi mumkin (natija "yetarli emas" bo'ladi, bu halol javob). Sham ichidagi tartib noma'lum (SL birinchi), spred va slippage faqat `--cost-bps` orqali. HTF jonli botdagi kabi yuklanmaydi, bazaviy ma'lumotdan qayta yig'iladi (1h/4h/1D, UTC sutka chegarasi). Bu prognoz, moliyaviy maslahat va foyda kafolati emas |
+
+Ishga tushirish (loyiha papkasidan, PowerShell):
+
+```
+.venv_311\Scripts\python.exe scripts\backtest_r.py --source yahoo --min-quality 75 --cost-bps 10 --seed 1
+.venv_311\Scripts\python.exe scripts\backtest_r.py --source yahoo --symbols "EUR/USD,GBP/USD" --csv-out $env:TEMP\bt_trades.csv
+.venv_311\Scripts\python.exe scripts\backtest_r.py --source ccxt --symbols "BTC/USDT,ETH/USDT" --since 2026-01-01 --max-bars 20000
+```
+
+Commit xabari: `feat(backtest): R-asosli backtest (xarajat, HTF yopilgan sham, ikki yarim barqarorlik) va pytest.ini`
+
+---
+
 # D4.13 TUZATISH — USD/CHF va USD/CAD pip qiymati kursga bog'landi (2026-12-14)
 
 | O'zgarish | Tafsilot |
