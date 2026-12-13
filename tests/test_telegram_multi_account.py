@@ -40,6 +40,7 @@ tg = _import_telegram()
 class FakeDB:
     def __init__(self):
         self.trades = []
+        self.logins = []
 
     def get_setting(self, key, default=""):
         return default
@@ -50,8 +51,10 @@ class FakeDB:
     def get_user_status(self, uid):
         return "ACTIVE"
 
-    def add_mt5_trade(self, *args):
+    def add_mt5_trade(self, *args, login=None):
+        # haqiqiy DatabaseManager.add_mt5_trade(..., login=None) bilan bir xil imzo
         self.trades.append(args)
+        self.logins.append(login)
 
 
 class FakeMT5:
@@ -169,6 +172,7 @@ def test_one_click_tracks_only_active_account_trade(tmp_path):
     press(n, "mt5_open:abc", tmp_path)
 
     assert [t[0] for t in n.db.trades] == [7]
+    assert n.db.logins == [1001]  # bitim FAOL hisob logini bilan yozildi
     text = "\n".join(n.sent)
     assert "1001" in text and "1002" in text and "faqat faol hisob" in text
 
@@ -181,4 +185,5 @@ def test_one_click_single_account_has_no_hint(tmp_path):
     press(n, "mt5_open:abc", tmp_path)
 
     assert [t[0] for t in n.db.trades] == [7]
+    assert n.db.logins == [1001]
     assert "faqat faol hisob" not in "\n".join(n.sent)
