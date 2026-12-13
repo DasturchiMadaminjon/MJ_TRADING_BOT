@@ -21,8 +21,12 @@ INSTRUMENT_SPECS = {
     'GBP/USD':  {'pip_size': 0.0001, 'pip_value_per_lot': 10.0, 'min_lot': 0.01, 'unit': 'Lot'},
     'AUD/USD':  {'pip_size': 0.0001, 'pip_value_per_lot': 10.0, 'min_lot': 0.01, 'unit': 'Lot'},
     'NZD/USD':  {'pip_size': 0.0001, 'pip_value_per_lot': 10.0, 'min_lot': 0.01, 'unit': 'Lot'},
-    'USD/CHF':  {'pip_size': 0.0001, 'pip_value_per_lot': 10.0, 'min_lot': 0.01, 'unit': 'Lot'},
-    'USD/CAD':  {'pip_size': 0.0001, 'pip_value_per_lot': 10.0, 'min_lot': 0.01, 'unit': 'Lot'},
+    # USD/CHF, USD/CAD: 1 lot = 10 CHF/CAD / pip; dollarga kurs bo'yicha o'tkaziladi.
+    # pip_value_per_lot faqat entry <= 0 bo'lganda ishlatiladigan taxminiy qiymat.
+    'USD/CHF':  {'pip_size': 0.0001, 'pip_value_per_lot': 12.5, 'pip_value_quote': 10.0,
+                 'min_lot': 0.01, 'unit': 'Lot'},
+    'USD/CAD':  {'pip_size': 0.0001, 'pip_value_per_lot': 7.3,  'pip_value_quote': 10.0,
+                 'min_lot': 0.01, 'unit': 'Lot'},
     # USD/JPY: 1 lot = 1000 JPY / pip; dollarga kurs bo'yicha o'tkaziladi (pip_value_per_lot)
     'USD/JPY':  {'pip_size': 0.01,   'pip_value_per_lot': 6.4,  'pip_value_quote': 1000.0,
                  'min_lot': 0.01, 'unit': 'Lot'},

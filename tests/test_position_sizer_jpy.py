@@ -63,9 +63,9 @@ class UsdJpyPipValueTests(unittest.TestCase):
         self.assertEqual(pip_value_per_lot(SPECS["XAU/USD"], 2400.0), 1.0)
         self.assertEqual(pip_value_per_lot(SPECS["AVAX/USD"], 5.8), 0.01)
 
-    def test_only_usd_jpy_is_rate_dependent(self) -> None:
-        dynamic = [s for s, spec in SPECS.items() if spec.get("pip_value_quote")]
-        self.assertEqual(dynamic, ["USD/JPY"])
+    def test_usd_jpy_is_rate_dependent(self) -> None:
+        # CHF/CAD ham kursga bog'langan: tafsilot test_position_sizer_usd_quote.py da
+        self.assertTrue(SPECS["USD/JPY"].get("pip_value_quote"))
 
 
 if __name__ == "__main__":

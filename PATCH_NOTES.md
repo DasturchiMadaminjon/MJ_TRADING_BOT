@@ -1,3 +1,18 @@
+# D4.13 TUZATISH — USD/CHF va USD/CAD pip qiymati kursga bog'landi (2026-12-14)
+
+| O'zgarish | Tafsilot |
+|---|---|
+| Belgi | Hajm hisobida USD/CHF va USD/CAD uchun 1 lot 1 pip = `$10` qattiq yozilgan edi. Bu faqat kotirovkasi dollar bo'lgan juftliklarga (EUR/USD) to'g'ri |
+| Sabab | USD/CHF va USD/CAD da 1 lot = 100 000 USD, 1 pip = 10 CHF yoki 10 CAD; dollarda bu `10 / kurs`. CHF 0.80 da $12.5, CAD 1.37 da ~$7.30. D4.7 da shu xato faqat USD/JPY uchun tuzatilgan edi |
+| Oqibat (eski kod) | USD/CHF: hajm ~25% KATTA, haqiqiy risk rejadagidan oshardi ($20 rejaga $25). USD/CAD: hajm ~27% KICHIK, risk rejadagidan past ishlatilardi. Ikkalasida ham haqiqiy risk rejalashtirilganidan farq qiladi: drawdown va R-hisobotlar (foyda ehtimoli hisobi ham) noto'g'ri asosda chiqadi |
+| Tuzatish | `utils/position_sizer.py`: ikki qatorga `pip_value_quote: 10.0` qo'shildi (mavjud `pip_value_per_lot(spec, entry)` shuni kursga bo'ladi). Jadvaldagi `pip_value_per_lot` faqat `entry <= 0` uchun taxminiy qiymat (12.5 / 7.3). Funksiya imzosi va boshqa instrumentlar o'zgarmadi |
+| Testlar | `tests/test_position_sizer_usd_quote.py` (12, yangi): pip qiymati kursga ergashadi, hajm rejadagi riskdan oshmaydi (300+300 tasodifiy holat), eski o'zgarmas qiymat CHF da ortiqcha, CAD da kam risk berishi, SELL tomoni, `risk_at_min`. Eski `test_position_sizer_jpy.py` dagi "faqat USD/JPY dinamik" testi yangi shartga moslandi. Mutatsiya: CHF dan `pip_value_quote` olib tashlansa 7 ta, CAD da 10→20 qilinsa 4 ta test qiziydi |
+| Cheklov | USD/JPY, USD/CHF, USD/CAD dan boshqa juftliklar (EUR/JPY, AUD/JPY va boshqa o'zaro kurslar) jadvalda YO'Q: `calculate_position` ularni jimgina EUR/USD deb oladi. Ularning pip qiymati uchun alohida valyuta kursi kerak, bu tuzatishga kirmadi (chaqiruvchi kodni ko'rmasdan belgi nomlarini o'zgartirmayman) |
+
+Commit xabari: `fix(position-sizer): USD/CHF va USD/CAD pip qiymati kursga qarab hisoblanadigan qilindi`
+
+---
+
 # D4.12 TUZATISH — test_telegram_multi_account.py: FakeDB `login` kalit so'zini bilmasdi (2026-12-13)
 
 | O'zgarish | Tafsilot |

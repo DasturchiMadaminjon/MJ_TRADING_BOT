@@ -163,6 +163,7 @@ Har bir yangi funksiya quyidagi qatlamlar orqali o'tadi:
 | 2026-12-13 | D4.10: `ShadowJournal.__init__` ulanishni `closing()` bilan yopadi (Python 3.11+ da GC gacha ochiq qolib, Windows'da WinError 32 berardi); `tests/test_shadow_journal_closes_connections.py` | Claude |
 | 2026-12-13 | D4.11: `tests/test_requirements_file_valid.py`: requirements.txt qatorlari parse bo'lishi va marker o'zgaruvchisi paket nomi bo'lmasligi shart (yolg'iz `sys_platform ==win32` qatori pip'ni yiqitgan edi) | Claude |
 | 2026-12-13 | D4.12: `tests/test_telegram_multi_account.py`: soxta `FakeDB.add_mt5_trade` haqiqiy imzoga (`login=None`) moslandi; 1-Click testlari bitim faol hisob logini bilan yozilishini ham tekshiradi | Claude |
+| 2026-12-14 | D4.13: `utils/position_sizer.py`: USD/CHF va USD/CAD ga `pip_value_quote` (kursga bog'liq pip qiymati, USD/JPY kabi); `tests/test_position_sizer_usd_quote.py` | Claude |
 
 ---
 *Titan V27.2 - Barqarorlik, Professionalizm va Yuqori Sifat uchun yaratilgan.*
