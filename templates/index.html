@@ -1,75 +1,823 @@
 <!DOCTYPE html>
 <html lang="uz">
 <head>
-    <meta charset="UTF-8">
-    <title>TITAN V27.2 | GENETIC MASTER ENGINE</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="same-origin">
+<title>Titan · Monitoring</title>
+<style>
+:root {
+  --ink: #090d13;
+  --ink-2: #0e141d;
+  --glass: rgba(17, 25, 37, 0.58);
+  --glass-strong: rgba(22, 32, 47, 0.78);
+  --edge: rgba(255, 255, 255, 0.09);
+  --edge-soft: rgba(255, 255, 255, 0.05);
+  --text: #e8edf5;
+  --muted: #94a0b4;
+  --dim: #66728a;
+  --amber: #f2b84b;
+  --buy: #35d6a2;
+  --sell: #ff6e76;
+  --warn: #ffb547;
+  --info: #7fa7ff;
+  --radius: 18px;
+  --radius-sm: 11px;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  background:
+    radial-gradient(900px 600px at 8% -10%, rgba(24, 92, 96, 0.38), transparent 60%),
+    radial-gradient(800px 600px at 105% 108%, rgba(52, 46, 120, 0.34), transparent 60%),
+    radial-gradient(500px 360px at 70% 8%, rgba(242, 184, 75, 0.07), transparent 70%),
+    var(--ink);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* ── cam (glass) panellar ── */
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 18px 40px -22px rgba(0, 0, 0, 0.8);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass { background: var(--glass-strong); }
+}
+.panel-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+}
+
+/* ── sahifa ketma-ketligi ── */
+.shell {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-areas:
+    "top   top"
+    "side  stage"
+    "side  lower";
+  gap: 16px;
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.topbar { grid-area: top; }
+.side { grid-area: side; }
+.stage { grid-area: stage; }
+.lower { grid-area: lower; }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(10px); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+.shell > * { animation: rise 520ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.shell > .side { animation-delay: 70ms; }
+.shell > .stage { animation-delay: 140ms; }
+.shell > .lower { animation-delay: 210ms; }
+
+/* ── yuqori panel ── */
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 20px;
+  padding: 12px 16px;
+}
+.brand { display: flex; align-items: baseline; gap: 10px; margin-right: auto; }
+.brand b { font-size: 18px; letter-spacing: 0.04em; color: var(--amber); }
+.brand span { color: var(--muted); font-size: 13px; }
+.meters { display: flex; flex-wrap: wrap; gap: 10px; }
+.meter {
+  min-width: 150px;
+  padding: 7px 11px 8px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--edge-soft);
+}
+.meter .row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); }
+.meter .row .val { color: var(--text); }
+.meter .bar { height: 5px; margin-top: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.meter .bar i { display: block; height: 100%; width: 0; border-radius: 99px; background: var(--buy); transition: width 600ms ease; }
+.meter[data-level="warn"] .bar i { background: var(--warn); }
+.meter[data-level="stop"] .bar i { background: var(--sell); }
+.meter[data-level="stop"] { border-color: rgba(255, 110, 118, 0.45); }
+.conn { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+.conn[data-ok="1"] .dot { background: var(--buy); }
+.conn[data-ok="0"] .dot { background: var(--sell); }
+
+.panic {
+  border: 1px solid rgba(255, 110, 118, 0.55);
+  background: rgba(255, 110, 118, 0.12);
+  color: #ffd6d9;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: background 160ms, transform 160ms;
+}
+.panic:hover { background: rgba(255, 110, 118, 0.22); }
+.panic:active { transform: scale(0.98); }
+.panic[data-armed="1"] { background: var(--sell); color: #1b0507; border-color: var(--sell); }
+.panic:disabled { opacity: 0.55; cursor: default; }
+
+.alert-banner {
+  flex: 1 1 100%;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 110, 118, 0.14);
+  border: 1px solid rgba(255, 110, 118, 0.5);
+  color: #ffd6d9;
+  font-weight: 600;
+}
+.alert-banner[hidden] { display: none; }
+
+/* ── instrumentlar ro'yxati ── */
+.side { padding: 14px 10px 10px; align-self: start; max-height: calc(100vh - 120px); display: flex; flex-direction: column; }
+.side .panel-title { padding: 0 8px; }
+.symbols { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+.sym-btn {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas: "name price" "state meta";
+  gap: 2px 10px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 10px;
+  margin-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition: background 140ms, border-color 140ms;
+}
+.sym-btn:hover { background: rgba(255, 255, 255, 0.05); }
+.sym-btn[aria-current="true"] { background: rgba(242, 184, 75, 0.1); border-color: rgba(242, 184, 75, 0.45); }
+.sym-name { grid-area: name; font-weight: 600; }
+.sym-price { grid-area: price; text-align: right; }
+.sym-state { grid-area: state; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sym-meta { grid-area: meta; text-align: right; font-size: 11px; color: var(--dim); }
+@keyframes tick-up { from { color: var(--buy); } to { color: var(--text); } }
+@keyframes tick-down { from { color: var(--sell); } to { color: var(--text); } }
+.sym-price[data-tick="up"] { animation: tick-up 1100ms ease-out; }
+.sym-price[data-tick="down"] { animation: tick-down 1100ms ease-out; }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--edge);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.chip[data-tone="buy"] { color: var(--buy); border-color: rgba(53, 214, 162, 0.4); background: rgba(53, 214, 162, 0.09); }
+.chip[data-tone="sell"] { color: var(--sell); border-color: rgba(255, 110, 118, 0.4); background: rgba(255, 110, 118, 0.09); }
+.chip[data-tone="warn"] { color: var(--warn); border-color: rgba(255, 181, 71, 0.4); background: rgba(255, 181, 71, 0.08); }
+.chip[data-tone="info"] { color: var(--info); border-color: rgba(127, 167, 255, 0.4); background: rgba(127, 167, 255, 0.08); }
+.qbar { width: 46px; height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.09); overflow: hidden; }
+.qbar i { display: block; height: 100%; background: var(--amber); }
+.qnum { font-size: 11px; color: var(--muted); }
+
+/* ── asosiy ko'rinish ── */
+.stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; align-content: start; }
+.stage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; padding: 4px 4px 0; }
+.stage-head h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: 0.01em; }
+.stage-head .price { font-size: 20px; color: var(--amber); }
+.stage-head .age { color: var(--muted); font-size: 12px; margin-left: auto; }
+
+.chart-card { padding: 10px; }
+.chart-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 58vh;
+  min-height: 240px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(5, 8, 13, 0.7);
+  display: grid;
+  place-items: center;
+}
+.chart-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; opacity: 0; transition: opacity 400ms ease; }
+.chart-frame img[data-ready="1"] { opacity: 1; }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--muted); }
+.chart-empty[hidden] { display: none; }
+
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.card { padding: 16px; min-width: 0; }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; margin: 0; }
+.facts div { min-width: 0; }
+.facts dt { font-size: 11.5px; color: var(--dim); }
+.facts dd { margin: 1px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.facts dd[data-tone="buy"] { color: var(--buy); }
+.facts dd[data-tone="sell"] { color: var(--sell); }
+.reason {
+  margin: 12px 0 0;
+  padding: 12px;
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--edge-soft);
+  color: #d4dbe7;
+}
+.reason.empty { color: var(--dim); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.btn {
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(242, 184, 75, 0.55);
+  background: rgba(242, 184, 75, 0.14);
+  color: #ffe6b0;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 160ms, transform 160ms;
+}
+.btn:hover { background: rgba(242, 184, 75, 0.24); }
+.btn:active { transform: scale(0.98); }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.status-line { font-size: 12.5px; color: var(--muted); min-height: 1.4em; }
+
+/* ── pastki qism ── */
+.lower { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { padding: 7px 8px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--edge-soft); }
+th { color: var(--dim); font-weight: 600; font-size: 11.5px; }
+td.r, th.r { text-align: right; }
+.pos { color: var(--buy); }
+.neg { color: var(--sell); }
+.takeaway { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+.empty-note { color: var(--dim); padding: 14px 4px; }
+.report { margin-top: 12px; }
+.report summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.report .reason { max-height: 220px; }
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  max-width: min(92vw, 560px);
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-strong);
+  border: 1px solid var(--edge);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.9);
+  font-size: 13px;
+}
+.toast[hidden] { display: none; }
+
+@media (max-width: 1100px) {
+  .shell { grid-template-columns: 250px minmax(0, 1fr); }
+  .qbar { display: none; }
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cols, .lower { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 820px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "top" "side" "stage" "lower";
+    padding: 10px;
+    gap: 12px;
+  }
+  .side { max-height: none; }
+  .symbols { display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding-bottom: 6px; }
+  .symbols li { flex: 0 0 196px; }
+  .card { padding: 12px; }
+  th, td { padding: 7px 6px; }
+  .sym-btn { margin-bottom: 0; border-color: var(--edge-soft); }
+  .brand { width: 100%; }
+  .meter { flex: 1 1 140px; }
+  .stage-head h1 { font-size: 19px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
 </head>
 <body>
+<noscript><p style="padding:24px">Monitoring oynasi ishlashi uchun JavaScript yoqilgan bo'lishi kerak.</p></noscript>
 
-<div class="dashboard-container">
-    <!-- 🧬 GENETIC EVOLUTION MONITOR -->
-    <div class="genetic-monitor">
-        <div>
-            <span style="color: var(--accent-purple); font-weight: 800; margin-right: 10px;">🧬 GENETIC ENGINE:</span>
-            <span id="evolution-status">Evolving Optimization...</span>
-        </div>
-        <div id="mutation-cycle">
-            Cycle: <span id="gen-cycle">V27.2-BETA</span> | 
-            Fittest Score: <span id="fitness-score">0.982</span>
-        </div>
+<div class="shell">
+  <header class="topbar glass" role="banner">
+    <div class="brand"><b>TITAN</b><span>SMC monitoring</span></div>
+    <div class="meters" id="meters" aria-label="Risk limitlari"></div>
+    <div class="conn" id="conn" data-ok="" role="status"><span class="dot"></span><span id="connText">Ulanmoqda…</span></div>
+    <button class="panic" id="panicBtn" type="button">PANIC</button>
+    <div class="alert-banner" id="killBanner" role="alert" hidden></div>
+  </header>
+
+  <aside class="side glass" aria-label="Instrumentlar">
+    <h2 class="panel-title">Instrumentlar</h2>
+    <ul class="symbols" id="symbols"></ul>
+  </aside>
+
+  <main class="stage" id="stage">
+    <div class="stage-head">
+      <h1 id="stName">—</h1>
+      <span class="price num" id="stPrice"></span>
+      <span id="stSide"></span>
+      <span class="age" id="stAge"></span>
     </div>
 
-    <div class="header">
-        <div class="logo">
-            ⚡ TITAN <small>MASTER ENGINE</small>
-        </div>
-        <div id="clock">00:00:00</div>
-        <div class="status-panel">
-            <div class="badge online" id="st">SYSTEM LIVE</div>
-            <div class="badge evolution">AI VALIDATION: ON</div>
-            <button class="btn btn-panic" onclick="triggerPanic()">PANIC STOP</button>
-        </div>
-    </div>
+    <section class="chart-card glass" aria-label="So'nggi SMC grafik">
+      <div class="chart-frame">
+        <img id="chartImg" alt="Tanlangan instrumentning so'nggi SMC tahlil grafigi" decoding="async">
+        <div class="chart-empty" id="chartEmpty">Bu instrument uchun hali signal grafigi yo'q. Bot sifatli setup topganda grafik shu yerda paydo bo'ladi.</div>
+      </div>
+    </section>
 
-    <!-- 📊 MARKET GRID -->
-    <div class="grid" id="symbols-grid">
-        <!-- JS orqali dinamik to'ldiriladi -->
-        <div class="card" style="display: flex; justify-content: center; align-items: center; min-height: 200px;">
-            <div class="loader">SYNCHRONIZING...</div>
+    <div class="cols">
+      <section class="card glass" aria-label="SMC xulosa">
+        <h2 class="panel-title">SMC xulosa</h2>
+        <dl class="facts" id="facts"></dl>
+      </section>
+      <section class="card glass" aria-label="AI tahlil">
+        <h2 class="panel-title">AI sababi</h2>
+        <div class="reason empty" id="aiReason">Tahlil hali yo'q.</div>
+        <div class="actions">
+          <button class="btn" id="askBtn" type="button">Analiz so'rash</button>
+          <span class="status-line" id="askStatus" role="status" aria-live="polite"></span>
         </div>
+        <details class="report" id="reportBox" hidden>
+          <summary>So'nggi AI hisobot</summary>
+          <div class="reason" id="aiReport"></div>
+        </details>
+      </section>
     </div>
+  </main>
 
-    <!-- 🤖 AI REPORT & SIGNALS -->
-    <div class="signals-container">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h2 style="margin: 0; font-size: 1.5rem; letter-spacing: 1px;">📡 REAL-TIME SIGNALS</h2>
-            <div id="last-update" style="font-size: 0.8rem; color: var(--text-dim);">Last Scan: Just now</div>
-        </div>
-        
-        <div id="signals-log">
-            <!-- Signallar shu yerga tushadi -->
-            <div class="signal-row" style="color: var(--text-dim);">
-                <span>Symbol</span>
-                <span>Type</span>
-                <span>Entry / Reason</span>
-                <span>Quality</span>
-            </div>
-        </div>
+  <section class="lower" aria-label="Signal tarixi va statistika">
+    <div class="card glass">
+      <h2 class="panel-title">So'nggi signallar</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Vaqt (UZT)</th><th>Simvol</th><th>Yo'nalish</th><th>AI</th><th class="r">Natija</th></tr></thead>
+          <tbody id="history"></tbody>
+        </table>
+      </div>
+      <div class="empty-note" id="historyEmpty" hidden>Hali signal yozilmagan.</div>
     </div>
+    <div class="card glass">
+      <h2 class="panel-title" id="statTitle">Soya statistikasi</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Ko'rsatkich</th><th class="r">APPROVE</th><th class="r">REJECT</th><th class="r">BARCHA</th></tr></thead>
+          <tbody id="stats"></tbody>
+        </table>
+      </div>
+      <p class="takeaway" id="takeaway"></p>
+    </div>
+  </section>
 </div>
 
-<script src="/static/script.js"></script>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
 <script>
-    function triggerPanic() {
-        if(confirm("DIQQAT! Barcha jarayonlarni to'xtatishga aminmisiz?")) {
-            fetch('/api/panic', {method: 'POST'})
-            .then(r => r.json())
-            .then(d => alert("PANIC MODE ACTIVATED!"));
-        }
+'use strict';
+(() => {
+  const POLL_MS = 5000;
+  const POLL_HIDDEN_MS = 30000;
+  const STALE_HOURS = 6;
+  const CHART_URL_RE = /^(?:\/static\/charts\/[A-Za-z0-9_-]{1,40}\.png(?:\?v=\d{1,12})?|\/api\/chart\/[A-Za-z0-9_-]{1,40}(?:\?[tv]=\d{1,12})?)$/;
+  const GUARDS = [['daily', 'Kunlik'], ['weekly', 'Haftalik'], ['total', 'Umumiy DD']];
+  const GUARD_NAMES = { daily: 'kunlik', weekly: 'haftalik', total: 'umumiy drawdown' };
+  const VERDICT_TONE = { APPROVE: 'buy', REJECT: 'sell', NO_AI: 'info', ERROR: 'warn' };
+  const VERDICT_TEXT = { APPROVE: '✓ APPROVE', REJECT: '✕ REJECT', NO_AI: '○ AI yo\'q', ERROR: '! AI xato' };
+  const STATUS_TEXT = { OPEN: 'Ochiq', WIN: 'WIN', LOSS: 'LOSS', BE: 'BE', EXPIRED: 'Muddati o\'tdi' };
+
+  const $ = (id) => document.getElementById(id);
+  const ui = {
+    meters: $('meters'), conn: $('conn'), connText: $('connText'), kill: $('killBanner'),
+    symbols: $('symbols'), name: $('stName'), price: $('stPrice'), side: $('stSide'), age: $('stAge'),
+    img: $('chartImg'), empty: $('chartEmpty'), facts: $('facts'), reason: $('aiReason'),
+    ask: $('askBtn'), askStatus: $('askStatus'), report: $('aiReport'), reportBox: $('reportBox'),
+    history: $('history'), historyEmpty: $('historyEmpty'), stats: $('stats'),
+    takeaway: $('takeaway'), statTitle: $('statTitle'), panic: $('panicBtn'), toast: $('toast'),
+  };
+
+  const state = { data: null, selected: null, prices: new Map(), panicTimer: null, toastTimer: null, pollTimer: null };
+
+  /* ── DOM yordamchilar: matn FAQAT textContent orqali qo'yiladi ── */
+  const node = (tag, text, cls) => {
+    const n = document.createElement(tag);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    if (cls) n.className = cls;
+    return n;
+  };
+  const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); };
+  const fmt = (v, digits = 5) => {
+    const n = Number(v);
+    return v === null || v === undefined || !Number.isFinite(n) ? '—' : String(Number(n.toPrecision(digits)));
+  };
+  const fmtR = (v, digits = 2) => {
+    const n = Number(v);
+    if (v === null || v === undefined || !Number.isFinite(n)) return '—';
+    return (n > 0 ? '+' : '') + n.toFixed(digits) + 'R';
+  };
+  const toneOfSide = (s) => (s === 'BUY' ? 'buy' : s === 'SELL' ? 'sell' : '');
+  const sideLabel = (s) => (s === 'BUY' ? '▲ BUY' : s === 'SELL' ? '▼ SELL' : 'Signal yo\'q');
+  const parseUtc = (s) => {
+    const t = Date.parse(String(s || '').replace(' ', 'T') + 'Z');
+    return Number.isFinite(t) ? t : null;
+  };
+  const ageText = (s) => {
+    const t = parseUtc(s);
+    if (t === null) return '';
+    const min = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (min < 1) return 'hozirgina';
+    if (min < 60) return min + ' daq oldin';
+    if (min < 1440) return Math.floor(min / 60) + ' soat oldin';
+    return Math.floor(min / 1440) + ' kun oldin';
+  };
+  const isStale = (s) => {
+    const t = parseUtc(s);
+    return t === null || Date.now() - t > STALE_HOURS * 3600000;
+  };
+  const uzt = (s) => {
+    const t = parseUtc(s);
+    if (t === null) return '—';
+    const d = new Date(t + 5 * 3600000);
+    const p = (x) => String(x).padStart(2, '0');
+    return p(d.getUTCDate()) + '.' + p(d.getUTCMonth() + 1) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+  };
+  const chip = (text, tone) => {
+    const c = node('span', text, 'chip');
+    if (tone) c.dataset.tone = tone;
+    return c;
+  };
+
+  const toast = (text) => {
+    ui.toast.textContent = text;
+    ui.toast.hidden = false;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { ui.toast.hidden = true; }, 4200);
+  };
+
+  /* ── risk va kill-switch ── */
+  const renderRisk = (risk) => {
+    clear(ui.meters);
+    const connected = !!(risk && risk.connected);
+    if (!connected) {
+      ui.meters.appendChild(chip('MT5 ulanmagan: risk ma\'lumoti yo\'q', 'warn'));
+    } else {
+      GUARDS.forEach(([key, label]) => {
+        const g = (risk && risk[key]) || {};
+        const dd = Number(g.dd_pct) || 0;
+        const limit = Number(g.limit_pct) || 0;
+        const ratio = limit > 0 ? dd / limit : 0;
+        const level = g.ok === false || ratio >= 1 ? 'stop' : ratio >= 0.6 ? 'warn' : 'ok';
+        const box = node('div', null, 'meter');
+        box.dataset.level = level;
+        const row = node('div', null, 'row');
+        const sign = level === 'stop' ? '✕ ' : level === 'warn' ? '! ' : '✓ ';
+        row.appendChild(node('span', sign + label));
+        row.appendChild(node('span', limit > 0 ? dd.toFixed(1) + '% / ' + limit.toFixed(1) + '%' : 'o\'chiq', 'val num'));
+        box.appendChild(row);
+        const bar = node('div', null, 'bar');
+        const fill = document.createElement('i');
+        fill.style.width = Math.min(100, Math.round(ratio * 100)) + '%';
+        bar.appendChild(fill);
+        box.appendChild(bar);
+        ui.meters.appendChild(box);
+      });
     }
+    const blocked = (risk && Array.isArray(risk.blocked)) ? risk.blocked : [];
+    if (risk && risk.kill_switch) {
+      const names = blocked.map((k) => GUARD_NAMES[k] || '').filter(Boolean).join(', ');
+      ui.kill.textContent = 'KILL-SWITCH FAOL: yangi savdo bloklangan' + (names ? ' (' + names + ')' : '') + '.';
+      ui.kill.hidden = false;
+    } else {
+      ui.kill.hidden = true;
+    }
+  };
+
+  /* ── instrumentlar ro'yxati ── */
+  const orderOf = (symbols) => {
+    const given = state.data && Array.isArray(state.data.order) ? state.data.order : [];
+    const known = given.filter((n) => Object.prototype.hasOwnProperty.call(symbols, n));
+    return known.length === Object.keys(symbols).length ? known : Object.keys(symbols);
+  };
+  const pickInitial = (names, symbols) => {
+    let best = null;
+    let bestTime = -1;
+    names.forEach((n) => {
+      const t = parseUtc(symbols[n].last_analysis_time);
+      if (t !== null && t > bestTime) { best = n; bestTime = t; }
+    });
+    return best || names[0] || null;
+  };
+  const renderList = (symbols) => {
+    const names = orderOf(symbols);
+    if (!state.selected || !symbols[state.selected]) state.selected = pickInitial(names, symbols);
+    clear(ui.symbols);
+    names.forEach((name) => {
+      const s = symbols[name];
+      const li = document.createElement('li');
+      const btn = node('button', null, 'sym-btn');
+      btn.type = 'button';
+      btn.setAttribute('aria-current', name === state.selected ? 'true' : 'false');
+      btn.appendChild(node('span', name, 'sym-name'));
+      const price = node('span', s.price, 'sym-price num');
+      const prev = state.prices.get(name);
+      if (prev !== undefined && prev !== s.price) price.dataset.tick = Number(s.price) >= Number(prev) ? 'up' : 'down';
+      state.prices.set(name, s.price);
+      btn.appendChild(price);
+      const st = node('span', null, 'sym-state');
+      st.appendChild(chip(sideLabel(s.signal_state), toneOfSide(s.signal_state)));
+      if (s.quality !== null && s.quality !== undefined) {
+        const bar = node('span', null, 'qbar');
+        const fill = document.createElement('i');
+        fill.style.width = Math.max(0, Math.min(100, Number(s.quality))) + '%';
+        bar.appendChild(fill);
+        st.appendChild(bar);
+        st.appendChild(node('span', fmt(s.quality, 3), 'qnum num'));
+      }
+      btn.appendChild(st);
+      btn.appendChild(node('span', s.last_analysis_time ? ageText(s.last_analysis_time) : '', 'sym-meta'));
+      btn.addEventListener('click', () => { state.selected = name; renderAll(); });
+      li.appendChild(btn);
+      ui.symbols.appendChild(li);
+    });
+  };
+
+  /* ── tanlangan instrument ── */
+  const fact = (label, value, tone, numeric) => {
+    const wrap = document.createElement('div');
+    wrap.appendChild(node('dt', label));
+    const dd = node('dd', value, numeric ? 'num' : '');
+    if (tone) dd.dataset.tone = tone;
+    wrap.appendChild(dd);
+    return wrap;
+  };
+  const renderStage = (symbols) => {
+    const s = state.selected ? symbols[state.selected] : null;
+    clear(ui.facts);
+    clear(ui.side);
+    if (!s) {
+      ui.name.textContent = '—';
+      ui.price.textContent = '';
+      ui.age.textContent = '';
+      ui.img.removeAttribute('src');
+      ui.empty.hidden = false;
+      ui.reason.textContent = 'Instrument tanlanmagan.';
+      ui.reason.className = 'reason empty';
+      return;
+    }
+    ui.name.textContent = state.selected;
+    ui.price.textContent = s.price;
+    if (s.signal_state === 'BUY' || s.signal_state === 'SELL') ui.side.appendChild(chip(sideLabel(s.signal_state), toneOfSide(s.signal_state)));
+    ui.age.textContent = s.last_analysis_time
+      ? 'Tahlil: ' + ageText(s.last_analysis_time) + (isStale(s.last_analysis_time) ? ' (eskirgan)' : '')
+      : 'Tahlil hali yo\'q';
+
+    const url = s.chart_url;
+    if (typeof url === 'string' && CHART_URL_RE.test(url)) {
+      ui.empty.hidden = true;
+      if (ui.img.getAttribute('src') !== url) {
+        ui.img.dataset.ready = '0';
+        ui.img.onload = () => { ui.img.dataset.ready = '1'; };
+        ui.img.onerror = () => { ui.img.removeAttribute('src'); ui.empty.hidden = false; ui.empty.textContent = 'Grafikni yuklab bo\'lmadi.'; };
+        ui.img.src = url;
+      }
+    } else {
+      ui.img.removeAttribute('src');
+      ui.img.dataset.ready = '0';
+      ui.empty.textContent = 'Bu instrument uchun hali signal grafigi yo\'q. Bot sifatli setup topganda grafik shu yerda paydo bo\'ladi.';
+      ui.empty.hidden = false;
+    }
+
+    const m = s.smc_summary;
+    if (m) {
+      ui.facts.appendChild(fact('Yo\'nalish', m.direction ? sideLabel(m.direction) : '—', toneOfSide(m.direction)));
+      ui.facts.appendChild(fact('Sessiya', m.session || '—'));
+      ui.facts.appendChild(fact('Fibo zona', m.fibo_zone || '—'));
+      ui.facts.appendChild(fact('Sifat', m.quality === null ? '—' : fmt(m.quality, 3) + '%', '', true));
+      ui.facts.appendChild(fact('AI hukmi', m.ai_verdict || '—'));
+      ui.facts.appendChild(fact('HTF trend', m.htf_trend || '—'));
+      ui.facts.appendChild(fact('Kirish', fmt(m.entry), '', true));
+      ui.facts.appendChild(fact('SL', fmt(m.sl), 'sell', true));
+      ui.facts.appendChild(fact('TP1', fmt(m.tp1), 'buy', true));
+      ui.facts.appendChild(fact('TP2', fmt(m.tp2), 'buy', true));
+      ui.facts.appendChild(fact('TP3', fmt(m.tp3), 'buy', true));
+      ui.facts.appendChild(fact('R:R', m.rr === null ? '—' : fmt(m.rr, 3), '', true));
+    } else {
+      const none = node('div', 'Bu instrument bo\'yicha SMC xulosa hali yo\'q.', 'empty-note');
+      ui.facts.appendChild(none);
+    }
+
+    const reason = (s.ai_reason || '').trim();
+    ui.reason.textContent = reason || (m && m.ai_verdict === 'NO_AI' ? 'AI tekshiruvi o\'chiq bo\'lgan.' : 'AI sababi hali yo\'q.');
+    ui.reason.className = reason ? 'reason' : 'reason empty';
+  };
+
+  /* ── tarix va statistika ── */
+  const renderHistory = (stats) => {
+    clear(ui.history);
+    const rows = (stats && Array.isArray(stats.recent)) ? stats.recent : [];
+    ui.historyEmpty.hidden = rows.length > 0;
+    rows.forEach((r) => {
+      const tr = document.createElement('tr');
+      tr.appendChild(node('td', uzt(r.time), 'num'));
+      tr.appendChild(node('td', r.symbol));
+      const dir = document.createElement('td');
+      dir.appendChild(chip(sideLabel(r.direction), toneOfSide(r.direction)));
+      tr.appendChild(dir);
+      const ai = document.createElement('td');
+      ai.appendChild(chip(VERDICT_TEXT[r.ai_verdict] || String(r.ai_verdict || '—'), VERDICT_TONE[r.ai_verdict] || ''));
+      tr.appendChild(ai);
+      const label = STATUS_TEXT[r.status] || String(r.status || '—');
+      const res = node('td', Number.isFinite(Number(r.result_r)) && r.result_r !== null ? label + ' ' + fmtR(r.result_r) : label, 'r');
+      if (Number(r.result_r) > 0) res.classList.add('pos');
+      else if (Number(r.result_r) < 0) res.classList.add('neg');
+      tr.appendChild(res);
+      ui.history.appendChild(tr);
+    });
+  };
+
+  const STAT_ROWS = [
+    ['Yopilgan savdo', (g) => String(g.trades)],
+    ['Win Rate', (g) => (g.trades ? Number(g.win_rate).toFixed(1) + '%' : '—')],
+    ['O\'rtacha R', (g) => (g.trades ? fmtR(g.avg_r) : '—'), (g) => g.avg_r],
+    ['Expectancy', (g) => (g.trades ? fmtR(g.expectancy, 3) : '—'), (g) => g.expectancy],
+    ['Profit Factor', (g) => (g.trades ? String(g.profit_factor_text) : '—')],
+    ['Max Drawdown', (g) => (g.trades ? Number(g.max_drawdown_r).toFixed(2) + 'R' : '—')],
+    ['Zarar seriyasi', (g) => (g.trades ? String(g.max_consecutive_losses) : '—')],
+    ['Ochiq signal', (g) => String(g.open || 0)],
+  ];
+  const renderStats = (stats) => {
+    clear(ui.stats);
+    const groups = (stats && Array.isArray(stats.groups)) ? stats.groups : [];
+    const by = {};
+    groups.forEach((g) => { by[g.group] = g; });
+    ui.statTitle.textContent = 'Soya statistikasi · so\'nggi ' + ((stats && stats.window_days) || 7) + ' kun';
+    if (!groups.length) {
+      const tr = document.createElement('tr');
+      const td = node('td', 'Statistika hali hisoblanmagan.', 'empty-note');
+      td.colSpan = 4;
+      tr.appendChild(td);
+      ui.stats.appendChild(tr);
+      ui.takeaway.textContent = '';
+      return;
+    }
+    STAT_ROWS.forEach(([label, text, signOf]) => {
+      const tr = document.createElement('tr');
+      tr.appendChild(node('td', label));
+      ['APPROVE', 'REJECT', 'BARCHA'].forEach((name) => {
+        const g = by[name] || { trades: 0 };
+        const td = node('td', text(g), 'r num');
+        if (signOf && g.trades) {
+          if (Number(signOf(g)) > 0) td.classList.add('pos');
+          else if (Number(signOf(g)) < 0) td.classList.add('neg');
+        }
+        tr.appendChild(td);
+      });
+      ui.stats.appendChild(tr);
+    });
+    const a = by.APPROVE;
+    const r = by.REJECT;
+    if (a && r && a.trades > 0 && r.trades > 0) {
+      const diff = a.expectancy - r.expectancy;
+      const small = (a.trades + r.trades) < 30 ? ' Namuna kichik (30 dan kam savdo): xulosa uchun erta.' : '';
+      ui.takeaway.textContent = 'AI tasdiqlagan signallar rad etilganlardan ' + fmtR(diff, 2) +
+        ' (Expectancy farqi) ' + (diff >= 0 ? 'yaxshiroq.' : 'yomonroq.') + small;
+    } else {
+      ui.takeaway.textContent = 'AI filtrini baholash uchun APPROVE va REJECT guruhlarida kamida bittadan yopilgan savdo kerak.';
+    }
+  };
+
+  const renderReport = (text) => {
+    const t = (typeof text === 'string' ? text : '').trim();
+    ui.reportBox.hidden = !t;
+    ui.report.textContent = t;
+  };
+
+  const renderAll = () => {
+    const d = state.data;
+    if (!d) return;
+    const symbols = d.symbols || {};
+    renderRisk(d.risk);
+    renderList(symbols);
+    renderStage(symbols);
+    renderHistory(d.shadow_stats);
+    renderStats(d.shadow_stats);
+    renderReport(d.last_ai_report);
+  };
+
+  /* ── tarmoq ── */
+  const setConn = (ok, text) => {
+    ui.conn.dataset.ok = ok ? '1' : '0';
+    ui.connText.textContent = text;
+  };
+  const poll = async () => {
+    try {
+      const resp = await fetch('/api/symbols_data', { credentials: 'same-origin', cache: 'no-store' });
+      const data = await resp.json();
+      if (data && data.err === 'unauth') { window.location.href = '/login'; return; }
+      state.data = data;
+      renderAll();
+      const t = new Date();
+      setConn(true, 'Yangilandi ' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') + ':' + String(t.getSeconds()).padStart(2, '0'));
+    } catch (err) {
+      setConn(false, 'Aloqa uzildi. Qayta uriniladi…');
+    }
+    schedule();
+  };
+  const schedule = () => {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = setTimeout(poll, document.hidden ? POLL_HIDDEN_MS : POLL_MS);
+  };
+  const post = async (url, body) => {
+    const resp = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (data && data.err === 'unauth') { window.location.href = '/login'; return null; }
+    return { ok: resp.ok && data && data.ok === true, data };
+  };
+
+  /* ── amallar ── */
+  ui.ask.addEventListener('click', async () => {
+    if (!state.selected) { toast('Avval instrumentni tanlang.'); return; }
+    ui.ask.disabled = true;
+    ui.askStatus.textContent = 'So\'rov yuborilmoqda…';
+    try {
+      const res = await post('/api/request_ai', { type: 'technical', symbol: state.selected });
+      if (res && res.ok) {
+        ui.askStatus.textContent = state.selected + ': so\'rov navbatga qo\'yildi. Natija Telegramga va «So\'nggi AI hisobot» bo\'limiga tushadi.';
+      } else if (res) {
+        ui.askStatus.textContent = 'So\'rov rad etildi (' + String((res.data && res.data.err) || 'xato') + ').';
+      }
+    } catch (err) {
+      ui.askStatus.textContent = 'So\'rov yuborilmadi: aloqa xatosi.';
+    }
+    setTimeout(() => { ui.ask.disabled = false; }, 4000);
+  });
+
+  const disarmPanic = () => {
+    clearInterval(state.panicTimer);
+    state.panicTimer = null;
+    ui.panic.dataset.armed = '0';
+    ui.panic.textContent = 'PANIC';
+  };
+  ui.panic.addEventListener('click', async () => {
+    if (!state.panicTimer) {
+      let left = 5;
+      ui.panic.dataset.armed = '1';
+      ui.panic.textContent = 'TASDIQLANG: PANIC (' + left + ')';
+      state.panicTimer = setInterval(() => {
+        left -= 1;
+        if (left <= 0) { disarmPanic(); return; }
+        ui.panic.textContent = 'TASDIQLANG: PANIC (' + left + ')';
+      }, 1000);
+      return;
+    }
+    disarmPanic();
+    ui.panic.disabled = true;
+    try {
+      const res = await post('/api/panic');
+      toast(res && res.ok ? 'PANIC yuborildi: bot yangi signallarni to\'xtatadi.' : 'PANIC yuborilmadi.');
+    } catch (err) {
+      toast('PANIC yuborilmadi: aloqa xatosi.');
+    }
+    setTimeout(() => { ui.panic.disabled = false; }, 10000);
+  });
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearTimeout(state.pollTimer); poll(); } });
+  poll();
+})();
 </script>
 </body>
 </html>
