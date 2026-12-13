@@ -38,7 +38,6 @@ anyio>=4.0.0
 ccxt==4.4.45
 marshmallow==4.3.0
 matplotlib==3.10.9
-pywin32==312
+pywin32==312 ; sys_platform == "win32"
 websockets==16.0
-sys_platform ==win32
 pypdf==7.3.1
