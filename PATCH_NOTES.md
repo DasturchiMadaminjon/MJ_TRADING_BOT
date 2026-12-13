@@ -1,3 +1,16 @@
+# D4.9 TUZATISH — conftest.py: grafik uchun Agg qaytarildi, testlar real bazaga tegmasin (2026-12-13)
+
+| O'zgarish | Tafsilot |
+|---|---|
+| Holat | Ishchi `tests/conftest.py` commitlanmagan holda o'zgargan edi (sizning IDE agentingiz yoki o'zingiz): `os.environ.setdefault("MPLBACKEND", "Agg")` olib tashlangan, `_isolated_test_db` fixture qo'shilgan. HEAD dagi versiyada Agg qatori bor edi ("Grafik testlari Tk oynasiz (Agg) ishlashi uchun") |
+| Xavf | Agg bo'lmasa Windows'da matplotlib Tk backendini tanlaydi. Grafik chizadigan testlar Tk obyektlarini yaratadi, keyin ularni boshqa oqimda (`asyncio.to_thread`) chiqindi yig'ish yo'q qilsa, Tcl `Tcl_AsyncDelete` bilan jarayonni xabarsiz tugatishi mumkin. Bu pytest'ning har safar boshqa testda izsiz to'xtashiga mos keladi, lekin hali TASDIQLANMAGAN taxmin: `$env:MPLBACKEND = "Agg"` bilan to'liq yurgizish uni tasdiqlaydi yoki rad etadi |
+| `tests/conftest.py` | Sizning `_isolated_test_db` fixture o'zgarishsiz qoldi. Faqat `import os` va `os.environ.setdefault("MPLBACKEND", "Agg")` qaytarildi, oxiriga yangi qator qo'yildi (CRLF saqlandi). Fixture o'zi foydali: `DatabaseManager()` yo'lsiz yaratilsa `DB_PATH` ni o'qiydi, shuning uchun testlar ishlayotgan botning `logs/bot_data.db` ga tegmaydi |
+| Testlar | Yangi `tests/test_conftest_isolation.py` (2): Agg o'rnatilganini va yo'lsiz `DatabaseManager()` test vaqtinchalik faylidan foydalanishini tekshiradi. RED: Agg testi `None == 'Agg'` bilan qizil edi. Mutatsiya: `DB_PATH` ni `logs/bot_data.db` ga ko'rsatish ikkinchi testni qizartirdi |
+
+Commit xabari: `fix(tests): conftest.py ga MPLBACKEND=Agg qaytarildi va izolyatsiya testi qo'shildi`
+
+---
+
 # D4.8 TUZATISH — ai_engine.py: kitob konteksti va qisqa RAG so'rovi ishchi faylga qo'shildi (2026-12-13)
 
 | O'zgarish | Tafsilot |
