@@ -5,6 +5,7 @@ import logging
 from google import genai
 from google.genai import types
 import asyncio
+from utils import ocr_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,11 @@ class RAGEngine:
                 with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
                     text = f.read()
             elif ext == '.pdf':
+                # 0-urinish: oldin OCR qilingan bo'lsa, tayyor kesh (PDF o'zgarmagan bo'lsa)
+                cached = ocr_fallback.read_sidecar(file_path)
+                if cached is not None:
+                    return cached
+                page_texts = []
                 # 1-urinish: pypdf (yangi, zamonaviy)
                 try:
                     from pypdf import PdfReader as PyPdfReader
@@ -125,6 +131,7 @@ class RAGEngine:
                         reader = PyPdfReader(f)
                         for page in reader.pages:
                             page_text = page.extract_text()
+                            page_texts.append(page_text or "")
                             if page_text: text += page_text + "\n"
                 except ImportError:
                     pass
@@ -134,11 +141,18 @@ class RAGEngine:
                         import PyPDF2
                         with open(file_path, 'rb') as f:
                             reader = PyPDF2.PdfReader(f)
+                            page_texts = []
                             for page in reader.pages:
                                 page_text = page.extract_text()
+                                page_texts.append(page_text or "")
                                 if page_text: text += page_text + "\n"
                     except Exception:
                         pass
+                # 3-urinish: skanerlangan (rasm) sahifalar uchun OCR (RAG_OCR=0 o'chiradi)
+                if os.getenv("RAG_OCR", "1") != "0" and ocr_fallback.needs_ocr(page_texts):
+                    ocr_text = ocr_fallback.extract_with_ocr(file_path, page_texts, **self._ocr_settings())
+                    if ocr_text:
+                        text = ocr_text
                 if not text.strip():
                     logger.warning(f"[RAG] '{os.path.basename(file_path)}' skanerlangan rasm-PDF bo'lishi mumkin — matn chiqmadi.")
             elif ext == '.docx':
@@ -167,6 +181,21 @@ class RAGEngine:
         return text
 
 
+    @staticmethod
+    def _ocr_settings():
+        """RAG_OCR_LANGS (masalan 'eng+tur') va RAG_OCR_DPI (50-300) muhit o'zgaruvchilari."""
+        settings = {}
+        langs = os.getenv("RAG_OCR_LANGS")
+        if langs:
+            try:
+                settings['langs'] = ocr_fallback.validate_langs(langs)
+            except ValueError:
+                logger.error("RAG_OCR_LANGS noto'g'ri, standart til ishlatiladi.")
+        dpi = os.getenv("RAG_OCR_DPI", "")
+        if dpi.isdigit() and 50 <= int(dpi) <= 300:
+            settings['dpi'] = int(dpi)
+        return settings
+
     async def build_index(self, force=False):
         """Barcha kitoblarni o'qib, yangi index yig'ish"""
         if not force and self.documents:
@@ -178,7 +207,10 @@ class RAGEngine:
         
         for file in os.listdir(self.k_base_dir):
             path = os.path.join(self.k_base_dir, file)
-            text = self.extract_text_advanced(path)
+            if ocr_fallback.is_sidecar_of_existing_pdf(path):
+                continue  # PDF ning OCR keshi: matni PDF nomi bilan kiradi (takror bo'lmasin)
+            # OCR daqiqalar olishi mumkin: event loop ni qotirmaslik uchun alohida oqimda
+            text = await asyncio.to_thread(self.extract_text_advanced, path)
             if len(text) > 50:
                 raw_chunks = self.chunk_text(text)
                 for chunk in raw_chunks:
@@ -237,9 +269,11 @@ class RAGEngine:
             "qanday bilim", "nechta fayl", "fayllar ro'yxati", "nimalar bor", 
             "nima bor", "nimar bor", "qanaqa kitob", "qanday kitob", "kitoblar", "bilimlar"
         ])
-        stats = self.get_kb_stats()
-        available_files = "\n".join([f"- {f['name']}" for f in stats['files']])
-        context = f"Tizimdagi haqiqiy fayllar (kitoblar) ro'yxati:\n{available_files}\n\n" if is_list_query else ""
+        context = ""
+        if is_list_query:
+            stats = self.get_kb_stats()
+            available_files = "\n".join([f"- {f['name']}" for f in stats['files']])
+            context = f"Tizimdagi haqiqiy fayllar (kitoblar) ro'yxati:\n{available_files}\n\n"
 
         # 2. Agar index bo'lmasa yoki qidiruv xatosi bo'lsa, faqat ro'yxatni qaytarish
         if not self.embeddings: 
@@ -253,24 +287,51 @@ class RAGEngine:
                     contents=query,
                     config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY")
                 )
-                query_emb = np.array(res.embeddings[0].values)
-                
-                similarities = []
-                for i, emb in enumerate(self.embeddings):
-                    # Cosine similarity
-                    sim = np.dot(query_emb, emb) / (np.linalg.norm(query_emb) * np.linalg.norm(emb) + 1e-9)
-                    similarities.append((sim, self.documents[i]))
-                
-                similarities.sort(key=lambda x: x[0], reverse=True)
-                search_results = "\n...\n".join([doc for sim, doc in similarities[:top_k]])
+                query_emb = np.asarray(res.embeddings[0].values, dtype=np.float32)
+
+                # Cosine similarity: normallashtirilgan matritsa keshda, bitta matritsa*vektor
+                matrix = self._normalized_matrix()
+                q_norm = float(np.linalg.norm(query_emb))
+                if matrix is None or q_norm == 0.0:
+                    return context
+                sims = matrix @ (query_emb / q_norm)
+                n = min(len(sims), len(self.documents))
+                sims = sims[:n]
+                k = max(0, min(int(top_k), n))
+                if k == 0:
+                    return context
+                top = np.argpartition(-sims, k - 1)[:k]
+                top = top[np.argsort(-sims[top], kind="stable")]
+                search_results = "\n...\n".join(self.documents[i] for i in top)
                 return context + search_results
             except Exception as e:
                 err = str(e).upper()
                 if ("403" in err or "PERMISSION_DENIED" in err or "429" in err or "EXHAUSTED" in err) and self._rotate_key():
                     logger.warning(f"RAG search error, rotating key: {err[:50]}")
                     continue
-                logger.error(f"Search error (RAG): {e}")
+                logger.error(f"Search error (RAG): {type(e).__name__}")
                 return context # Xato bo'lsa ham kamida fayllar ro'yxatini qaytarsin
+        return context  # barcha kalitlar sinab ko'rildi: hech qachon None qaytarmaymiz
+
+    def _normalized_matrix(self):
+        """Embeddinglarning birlik-uzunlikka keltirilgan matritsasi (indeks o'zgarguncha keshda)."""
+        emb = self.embeddings
+        if len(emb) == 0:
+            return None
+        signature = (id(emb), len(emb), id(emb[0]), id(emb[-1]))
+        cached = getattr(self, "_matrix_cache", None)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        try:
+            matrix = np.vstack([np.asarray(e, dtype=np.float32) for e in emb])
+        except ValueError as e:
+            logger.error(f"RAG indeks o'lchamlari mos emas: {e}")
+            return None
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0  # nol vektor: o'xshashlik 0 bo'lib qoladi
+        matrix = matrix / norms
+        self._matrix_cache = (signature, matrix)
+        return matrix
 
     def get_kb_stats(self):
         """AWS va lokal uchun statistika"""
@@ -278,6 +339,8 @@ class RAGEngine:
         if not os.path.exists(self.k_base_dir): return stats
         for file in os.listdir(self.k_base_dir):
             path = os.path.join(self.k_base_dir, file)
+            if ocr_fallback.is_sidecar_of_existing_pdf(path):
+                continue  # foydalanuvchiga PDF ning o'zi ko'rinadi
             size = os.path.getsize(path) / 1024
             stats["total_files"] += 1
             stats["total_size_kb"] += size

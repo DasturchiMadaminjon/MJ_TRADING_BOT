@@ -47,13 +47,30 @@ class TestCalculatePosition:
         assert result["lot_size"] == 0.0
 
     def test_minimum_lot_enforced(self):
-        """Hisoblangan lot minimum dan kam bo'lmaydi."""
-        # Juda katta SL → juda kichik lot → min_lot ga teng bo'lishi kerak
-        result = calculate_position(
+        """Lot hech qachon min_lot dan kichik savdoga chiqmaydi.
+
+        Eski shartnoma: "juda kichik risk -> lot = min_lot" (rejadagi riskdan oshib
+        ketardi). Yangi shartnoma (test_lot_sizing, test_mt5_client_guard bilan bir xil):
+        minimal lot ham sig'masa savdo yo'q (lot 0.0, below_min=True), aks holda
+        lot >= min_lot.
+        """
+        min_lot = INSTRUMENT_SPECS["EUR/USD"]["min_lot"]
+        # Juda katta SL -> hisoblangan lot min_lot dan kichik -> savdo yo'q
+        tiny = calculate_position(
             balance=100.0, risk_pct=1.0,
             entry=1.1000, sl=1.0000, symbol="EUR/USD"
         )
-        assert result["lot_size"] >= INSTRUMENT_SPECS["EUR/USD"]["min_lot"]
+        assert tiny["lot_size"] == 0.0
+        assert tiny["below_min"] is True
+        assert tiny["risk_at_min"] > tiny["risk_dollar"]
+
+        # Risk yetarli bo'lsa lot min_lot dan kam bo'lmaydi
+        enough = calculate_position(
+            balance=5000.0, risk_pct=2.0,
+            entry=1.1000, sl=1.0950, symbol="EUR/USD"
+        )
+        assert enough["below_min"] is False
+        assert enough["lot_size"] >= min_lot
 
     def test_risk_dollar_calculation(self):
         """Risk dollar to'g'ri hisoblanadi."""

@@ -25,11 +25,15 @@ class GeneticStrategyOptimizer:
         """
         score = 0
         for trade in trade_history:
-            if trade['quality'] >= dna['min_quality']:
-                if trade['result'] == 'WIN':
-                    score += dna['tp_mult']
-                else:
-                    score -= 1
+            quality = trade.get('quality')
+            if quality is None or quality < dna['min_quality']:
+                continue
+            # Monitor 'WIN (TP1)' / 'LOSS (SL)' yozadi; SKIP/PENDING/IGNORED natija emas
+            result = str(trade.get('result') or '').strip().upper()
+            if result.startswith('WIN'):
+                score += dna['tp_mult']
+            elif result.startswith('LOSS'):
+                score -= 1
         return score
 
     def evolve(self, trade_history):

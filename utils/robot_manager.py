@@ -13,6 +13,61 @@ try:
 except ImportError:
     mt5 = None
 
+# Robotga (foydalanuvchi yuklagan kod) berilmaydigan muhit o'zgaruvchilari belgilari
+_SECRET_MARKERS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
+    "HASH", "SESSION", "CREDENTIAL", "PRIVATE",
+)
+
+
+def _robot_env(base_env, passthrough=()):
+    """Robot jarayoni uchun muhit: bot sirlari (token, parol, API kalit...) olib tashlanadi.
+
+    passthrough: ruxsat berilgan nomlar (ROBOT_ENV_PASSTHROUGH orqali) — faqat shular qoladi.
+    """
+    allowed = {str(n).strip().upper() for n in passthrough if str(n).strip()}
+    clean = {}
+    for key, value in base_env.items():
+        upper = key.upper()
+        if upper not in allowed and any(m in upper for m in _SECRET_MARKERS):
+            continue
+        clean[key] = value
+    return clean
+
+
+def _cmdline_of(pid):
+    """PID ning buyruq qatori; jarayon yo'q yoki o'qib bo'lmasa None."""
+    pid = int(pid)
+    try:
+        import psutil
+        try:
+            return " ".join(psutil.Process(pid).cmdline())
+        except psutil.Error:
+            return None
+    except ImportError:
+        pass
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.strip()
+            return out or None
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+        return raw.replace(b"\x00", b" ").decode("utf-8", "ignore").strip() or None
+    except Exception:
+        return None
+
+
+def _terminate(pid):
+    """Jarayonni majburan to'xtatadi."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/PID", str(int(pid))], capture_output=True)
+    else:
+        os.kill(int(pid), 9)
+
 
 class RobotManager:
     """
@@ -150,8 +205,14 @@ class RobotManager:
             return False, f"Fayl topilmadi: {fpath}"
 
         log_file = os.path.join(self.logs_dir, f"{name}.log")
-        lf = open(log_file, "a", encoding="utf-8")
-        proc = subprocess.Popen([sys.executable, fpath], stdout=lf, stderr=lf)
+        passthrough = os.environ.get("ROBOT_ENV_PASSTHROUGH", "").split(",")
+        env = _robot_env(os.environ, passthrough)
+        with open(log_file, "a", encoding="utf-8") as lf:  # bola jarayon o'z nusxasini oladi
+            try:
+                proc = subprocess.Popen([sys.executable, fpath], stdout=lf, stderr=lf, env=env)
+            except OSError as e:
+                logger.error(f"Robot ishga tushmadi ({name}): {type(e).__name__}")
+                return False, f"Robot ishga tushmadi: {type(e).__name__}"
         self.db._execute_query(
             "UPDATE robots SET status = 'RUNNING', pid = ? WHERE id = ?",
             (int(proc.pid), int(robot_id)),
@@ -160,26 +221,34 @@ class RobotManager:
 
     def stop_python_robot(self, robot_id: int) -> Tuple[bool, str]:
         rows = self.db._execute_query(
-            "SELECT name, pid FROM robots WHERE id = ?",
+            "SELECT name, pid, file_path FROM robots WHERE id = ?",
             (int(robot_id),), is_fetch=True,
         )
         if not rows:
             return False, "Robot topilmadi."
-        name, pid = rows[0]
+        name, pid, fpath = rows[0]
+        note = ""
         if pid and int(pid) > 0:
-            try:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
-                else:
-                    os.kill(int(pid), 9)
-            except Exception as e:
-                logger.warning(f"Robot to'xtatishda xato: {e}")
+            # PID qayta ishlatilgan bo'lishi mumkin (reboot, boshqa dastur): faqat
+            # buyruq qatorida robot fayli bo'lsa o'ldiramiz.
+            cmdline = _cmdline_of(pid)
+            robot_file = os.path.basename(fpath or name)
+            if cmdline is None:
+                note = f"\nPID {int(pid)} bilan jarayon topilmadi yoki tekshirib bo'lmadi: hech narsa o'ldirilmadi."
+            elif robot_file not in cmdline:
+                note = f"\nPID {int(pid)} boshqa jarayonga tegishli: o'ldirilmadi."
+                logger.warning(f"Robot {name}: PID {int(pid)} boshqa jarayon, o'ldirilmadi.")
+            else:
+                try:
+                    _terminate(pid)
+                except Exception as e:
+                    logger.warning(f"Robot to'xtatishda xato: {type(e).__name__}")
 
         self.db._execute_query(
             "UPDATE robots SET status = 'STOPPED', pid = 0 WHERE id = ?",
             (int(robot_id),),
         )
-        return True, f"⏹ <b>{name}</b> to'xtatildi."
+        return True, f"⏹ <b>{name}</b> to'xtatildi.{note}"
 
     def list_robots(self) -> List[Dict]:
         rows = self.db._execute_query(

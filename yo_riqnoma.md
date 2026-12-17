@@ -1,64 +1,28 @@
-# MJ_TRADING_BOT — Foydalanish va O'rnatish Yo'riqnomasi
+# Titan V27.3 — Mukammal SMC Bot Yo'riqnomasi
 
-## 1. Botni Ishga Tushirish (Windows)
+## 1. Botning asosiy xususiyatlari
+1. **SMC Darslik Yadro (Marcos Leitao + Fibo+Engulfing):**
+   - **Sessiya va Killzone:** Asian Range (`00:00–05:00 UTC`), London Killzone (`07:00–10:00 UTC`), New York Killzone (`12:00–15:00 UTC`), Asian High/Low Judas Swing sweep aniqlash va NY Lunch (`16:00–18:00 UTC`) past likvidlik ogohlantirishi.
+   - **Struktura va Kirish Tasdig'i:** BOS (trend davomi), CHoCH (trend burilishi), Liquidity Sweep (soya bilan tozalash), Order Block (OB), unmitigated FVG va Bullish/Bearish Engulfing shamlari.
+   - **Fibonachchi:** Premium/Discount (`50%` muvozanat), OTE (`0.382–0.786`) kirish zonasi hamda `1.272` (`TP1`) va `1.618` (`TP2`) kengayish maqsadlari.
+2. **Risk va Psixologiya Himoyasi:**
+   - Har bir savdo uchun 1%–1.5% (maks. 2%) risk, kunlik zarar byudjeti (`day_budget_check`) va ochiq pozitsiyalar jami riski (`total_risk_check`).
+   - Ketma-ket 2 ta zarar (`loss_streak >= 2`) da yangi signalni avtomatik bloklash (`utils/psychology_guard.py`), FOMO (kechikib quvish) va kunlik ortiqcha savdo (`overtrading`) cheklovi.
+3. **Bilim Bazasi (RAG) va AI Tahlil:**
+   - `bilim_bazasi/` papkasida 4 ta tozalangan manba (`00_SMC_atamalar_xaritasi.txt`, `01_SMC_darslik_Marcos_Leitao.txt`, `02_Simple_Trading_Book_kripto_asoslar.txt`, `03_Fibo_Engulfing_strategiyasi.txt`) mavjud.
+4. **Telegram, Yangiliklar va MT5:**
+   - ForexFactory High Impact yangiliklar ogohlantirishi (UZT vaqti + ta'sir qiladigan juftliklar), dinamik obuna tizimi, MT5 dollar-asosli TP/SL va `SignalGate` dublikat himoyasi.
 
-1. Kompyuterda **XMGlobal MT5** terminalini oching va hisobingizga kiring.
-2. MT5 da `Tools → Options → Expert Advisors → Allow Algorithmic Trading` bandini yoqing.
-3. Loyiha papkasida PowerShell ochib ishga tushiring:
-   ```powershell
-   .\bot.bat
-   ```
-   24/7 avtomatik qayta yuklash rejimi uchun:
-   ```powershell
-   .\bot.bat watchdog
-   ```
+## 2. O'rnatish tartibi
+1. Botni to'xtating (`bot_stop_bg.bat`) va mavjud `.env`, `config/settings.yaml`, `logs/`, `data/` papkalarini saqlab qoling.
+2. `titan_full_v27.2/` ichidagi barcha fayllarni (jumladan `bilim_bazasi/` ni) loyiha ildiziga nusxalang.
+3. Agar `bilim_bazasi/` da eski rasm-PDF yoki `_OCR.txt` fayllar bo'lsa, ularni o'chiring (aks holda RAG ikki marta indekslaydi).
+4. Vektor bazani yangilang: `.venv_311\Scripts\python.exe build_vectors.py`
+5. Tizimni tekshiring: `.venv_311\Scripts\python.exe scripts\check_install.py`
+6. Testlarni tekshiring: `.venv_311\Scripts\python.exe -m unittest tests\test_smc_books_compliance.py`
+7. Botni ishga tushiring: `bot_start.bat`
 
-## 2. Telegram'da MT5 Hisobga Ulanish va Robotlar
-
-1. Telegram botda **⚙️ Sozlamalar → 🔌 Hisobga Ulanish** ni bosing.
-2. **🔑 Login / Parol / Server** tugmasini bosib, 3 ta ma'lumotni kiriting (masalan: `337358492`, trader parol, `XMGlobal-MT5 9`).
-3. Shu menyudan **🤖 Avto-Savdo**, **📉 Kunlik Limit (%)**, **📏 Spread Limiti (pip)**, **📋 Umumiy Holat** va **📊 Ochiq Bitimlar** ni boshqarishingiz mumkin.
-4. **`.py` / `.ex5` / `.mq5` robotlar**: yuklangandan so'ng har biri alohida `Magic Number` (`273001+`) bilan ishlaydi va **🤖 Robotlar** menyusidan 7 kunlik statistika, pauza/faollashtirish hamda pozitsiyalarni yopish mumkin.
-
-## 3. Yopiq Telegram Kanal Analizi (`📡 Kanal Analizi`)
-
-1. Asosiy menyudan **📡 Kanal Analizi** → **🔑 .env Sozlash** orqali `my.telegram.org` dan olingan `TG_API_ID` va `TG_API_HASH` ni kiriting.
-2. **🔍 Kanalni Analiz Qilish** tugmasi orqali `@username`, `t.me/+...` havolasi yoki kanal nomini yuborib, Telethon orqali tahlil oling (shuningdek `result.json` faylini ham yuklashingiz mumkin).
-
-## 4. Obuna & Litsenziya Serveri va Ilovalar
-
-- **Serverni ishga tushirish**:
-  ```powershell
-  .\.venv_311\Scripts\python.exe license_server.py
-  ```
-- **Mobil Admin / Mijoz ilovasini Windows'da ochish**:
-  ```powershell
-  .\.venv_311\Scripts\python.exe mj_admin_mobile.py
-  .\.venv_311\Scripts\python.exe mj_client_mobile.py
-  ```
-- `Ro'yxatni Tozalash` va `Bekor Qilish (O'chirish)` tugmalari litsenziya va rad etilgan to'lovlarni bazadan butunlay o'chiradi.
-
-## 5. Desktop `.exe` va Android `.apk` Yig'ish
-
-- **Windows `.exe` (`--onedir` rejimi DLL xatolarini oldini oladi)**:
-  ```powershell
-  .\.venv_311\Scripts\python.exe -m PyInstaller --onedir --windowed --icon=mj_logo.ico --name=MJ_TRADING mj_trading_client.py
-  .\.venv_311\Scripts\python.exe -m PyInstaller --onedir --windowed --icon=mj_logo.ico --name=MJ_TRADING_Admin mj_trading_admin.py
-  ```
-- **Android `.apk` (WSL2 Ubuntu + Buildozer)**:
-  ```bash
-  cp mj_client_mobile.py main.py && cp buildozer_client_spec.txt buildozer.spec && ~/.local/bin/buildozer -v android debug
-  cp mj_admin_mobile.py main.py && cp buildozer_admin_spec.txt buildozer.spec && ~/.local/bin/buildozer -v android debug
-  ```
-
-## 6. GitHub'ga Xavfsiz Yuklash
-
-`.gitignore` loyiha ildizida turganini va maxfiy fayllar (`.env`, `*.db`, `*.session`, `payments/`, `mj_*_config.json`, `titan-master-token.txt`) chiqmasligini tekshiring:
-
-```powershell
-Copy-Item gitignore.txt .gitignore -Force
-git status
-git add .
-git commit -m "Update MJ_TRADING_BOT"
-git push -u origin main
-```
+## 3. Foydalanish tartibi
+- **Skaner va Signallar:** Bot har ~3 daqiqada bozorni skanerlaydi, Killzone va MTF (HTF+LTF) shartlari mos kelganda `SignalGate` orqali bir marta sifatli signal yuboradi.
+- **Psixologik tanaffus:** Agar ketma-ket 2 ta zarar qayd etilsa (`loss_streak >= 2`), bot yangi signal bermaydi — bu Marcos Leitao darsligining 12–13-bob qoidasidir.
+- **Yangiliklar va Risk:** Muhim USD/EUR yangiliklaridan oldin `news.py` ogohlantirish yuboradi; yangi bitim ochmaslik yoki SL ni Breakeven ga ko'tarish tavsiya etiladi.

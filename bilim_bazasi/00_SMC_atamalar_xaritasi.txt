@@ -1,0 +1,48 @@
+HUJJAT: SMC atamalar xaritasi (lug'at). Maqsad: kitobdagi mashina-tarjima atamalarini (masalan "Buyurtma bloki", "Nomutanosiblik") standart ingliz atamalariga bog'lash, shunda qidiruv ikkala tilda ham ishlaydi. Ro'yxat 01_SMC_darslik faylining mazmuni va terminologiya sahifasiga (4-bet) tayanadi; ta'riflar SMC/ICT da umumiy qabul qilingan ma'noda qisqa yozilgan (kitobdan so'zma-so'z ko'chirma emas).
+
+STRUKTURA
+Market Structure = Bozor tuzilmalari: narx yasagan tepalar va pastliklar ketma-ketligi; trend yo'nalishini ko'rsatadi.
+HH / HL = Higher High / Higher Low (Yuqori yuqori / Yuqori past): o'sish trendining belgisi. LH / LL = Lower High / Lower Low (Past yuqori / Past past): pasayish trendining belgisi.
+Swing High / Swing Low = Burilish nuqtalari: narx burilgan lokal tepa va pastlik.
+Strong High/Low va Weak High/Low = Kuchli va zaif yuqori/past: strukturani buzgan (himoyalangan) nuqta kuchli, buzmagani zaif.
+BOS (BoS) = Break of Structure = Tuzilishning buzilishi: narx trend yo'nalishida oldingi tepa/pastlikni buzadi, trend davom etadi. mBoS / MBoS = kichik / katta (minor / major) BOS.
+CHoCH = Change of Character = Belgi (xarakter) o'zgarishi: narx trendga qarshi tomonda strukturani buzadi, trend o'zgarishi mumkinligini bildiradi.
+IOF = Internal Order Flow = Ichki buyurtma oqimi: katta strukturaning ichidagi kichik harakat yo'nalishi.
+
+LIKVIDLIK
+Liquidity = Likvidlik: ko'p stop-loss va kutilayotgan buyurtmalar to'plangan narx zonalari; katta o'yinchilar shu yerdan to'ldiriladi.
+BSL = Buy-Side Liquidity = Sotib olish tomoni likvidligi: tepalar ustidagi stoplar. SSL = Sell-Side Liquidity = Sotish tomoni likvidligi: pastliklar ostidagi stoplar.
+EqH / EqL = Equal Highs / Equal Lows = Teng yuqori / teng past: bir xil darajadagi tepalar yoki pastliklar; kuchli likvidlik magniti.
+Liquidity Sweep / Liquidity Grab / Stop Hunt = Likvidlikni tortib olish, "Ovni tozalash/to'xtatish": narx likvidlik zonasini qisqa vaqt buzib, stoplarni yig'adi va orqaga qaytadi.
+Inducement (IDM) = Rag'batlantirish: POI yaqinidagi kichik likvidlik tuzog'i; savdogarni erta kirishga undaydi.
+Manipulation = Manipulyatsiya: likvidlikni yig'ish uchun qilingan soxta harakat (Asian range ni buzish kabi).
+
+ZONALAR
+Order Block (OB) = Buyurtma bloki (kitobda "Talab va taklif" bo'limida): kuchli impulsdan oldingi oxirgi qarama-qarshi sham; institutsional zona.
+Supply / Demand Zone = Taklif / Talab zonasi: narx kuchli ketgan joydan qolgan zona.
+POI = Point of Interest = Qiziqarli nuqta: narx qaytishi mumkin bo'lgan, chartda belgilangan zona.
+FVG / Imbalance = Fair Value Gap = Narxdagi nomutanosiblik: uch sham ichida birinchi va uchinchi sham soyalari orasidagi bo'shliq; narx ko'pincha uni to'ldirishga qaytadi.
+Mitigation = Yumshatish: narx zonaga (OB yoki FVG) qaytib, uni "ishlatib bo'ladi" (zona kuchini yo'qotadi).
+Premium / Discount = Premium va chegirma: diapazonning 50% (Equilibrium) chizig'idan yuqorisi qimmat (premium, sotuv izlanadi), pastki qismi arzon (discount, xarid izlanadi).
+Equilibrium = Muvozanat: diapazonning 50% darajasi.
+Whipsaw = Qamchi arra: ikki tomonlama tez soxta harakatlar.
+Momentum = Momentum: narxning kuchli, tez harakati.
+
+VAQT VA SESSIYA
+Killzone = O'ldirish zonalari: katta likvidlik va harakat bo'ladigan sessiya vaqtlari (Asian, London, New York).
+Asian / London / New York Session = Osiyo / London / Nyu-York sessiyasi.
+Judas Swing (ICT) = "Yahuda Sving": sessiya ochilishida avval soxta yo'nalishga harakat, keyin haqiqiy yo'nalishga ketish.
+AMD = Accumulation, Manipulation, Distribution = To'plash, manipulyatsiya, tarqatish: kun/sessiya aylanishi modeli.
+IPDA = Interbank Price Delivery Algorithm = Banklararo narx yetkazib berish algoritmi.
+ADR = Average Daily Range = O'rtacha kunlik diapazon.
+HTF / LTF = Higher / Lower Timeframe = Yuqori / past vaqt oralig'i (HTF taxminan 4 soat va yuqori; LTF sekunddan 15 daqiqagacha, kitobga ko'ra).
+
+BOZOR KAYFIYATI
+COT = Commitment of Traders = COT hisoboti: yirik ishtirokchilarning pozitsiya hisoboti.
+DXY = US Dollar Index = Amerika dollar indeksi: dollarning boshqa valyutalarga nisbati.
+
+FIBONACCHI VA BOSHQA
+Fibonacci retracement = Fibonachchi qaytish darajalari: 0.236, 0.382, 0.5, 0.618, 0.786. Fibonacci extension = kengayish (maqsad) darajalari: 1.272, 1.618.
+Wyckoff Accumulation / Distribution = Uaykoff to'plash / taqsimlash (qayta to'plash / qayta taqsimlash): katta ishtirokchilar pozitsiya yig'ish yoki sotish bosqichlari.
+Engulfing = Yutuvchi sham ("yutish paneli"): ikkinchi sham tanasi oldingisini to'liq qamraydi.
+Stop Loss (SL) = Zarar to'xtatish. Take Profit (TP) = Foydani olish. Risk/Reward (RR) = Risk va foyda nisbati.

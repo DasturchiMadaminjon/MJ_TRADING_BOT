@@ -1,0 +1,29 @@
+HUJJAT: "Fibonacci strategiyalari: fibo + engulf, 1.618 test" (muallif belgisi: Tr_Muhammad). Asl fayl 5 betlik taqdimot (PDF). Mazmuni asosan rasm bo'lgani uchun OCR deyarli bo'sh chiqqan; matn sahifa rasmlaridan o'qilib, qo'lda yozib chiqildi. Narx raqamlari chizmadagi yozuvlardan olingan.
+ESLATMA: kurs rejasida 4 bo'lim ko'rsatilgan (1. engulf, 2. fibonacci, 3. fibo tashqi darajasi 1.618, 4. xulosa), lekin faylda faqat 3-5 betlar bor: alohida "1.618" va "xulosa" bo'limlari yo'q. Faqat SOTUV (pasayish) misollari berilgan; xarid tomoni alohida ko'rsatilmagan. Instrument nomi yozilmagan (narxlar 2900-3180 oralig'ida).
+
+[Fibo strategiya, 1-bet]
+FIBONACCI STRATEGIYALARI. fibo+engulf, 1.618 test. Muallif belgisi: Tr_Muhammad.
+
+[Fibo strategiya, 2-bet]
+Kurs rejasi: 1. engulf. 2. fibonacci. 3. fibo tashqi darajasi 1.618. 4. xulosa.
+
+[Fibo strategiya, 3-bet] ENGULFING (yutuvchi sham)
+Engulfing naqshi, nomida aytilganidek, ikkinchi sham oldingi shamni to'liq yutganda hosil bo'ladi. Yutuvchi sham oldingi bir nechta shamni yutib yuborishi mumkin, lekin uni yutuvchi sham deb hisoblash uchun kamida bitta shamni to'liq yutishi kerak. Ayiqlarni yutish (bearish engulfing) shamdonning eng muhim naqshlaridan biridir.
+Naqsh ikkita sham tanasidan iborat: birinchi tana ikkinchisidan kichikroq, ikkinchi tana avvalgisini qamrab oladi.
+Chizmadagi izohlar: qizil sham tanasi yashil shamning soyasini ham yutgan bo'lishi kerak; yopilish narxi engulf shamining pastki chegarasida.
+
+[Fibo strategiya, 4-bet] FIBONACCI (sotuv sxemasi)
+Qoida (sotuv uchun, bearish engulfing dan keyin):
+1. Fibonacci asbobini qo'ying: fibo 0 nuqtasi tepada (harakatning yuqori nuqtasi, swing high), fibo 1 nuqtasi yutuvchi (engulf) shamining pastki nuqtasida.
+2. STOP LOSS fibo 0 darajasida (yuqori nuqta ustida).
+3. Kirish zonasi (chizmaga ko'ra; matnda alohida yozilmagan): 0.382 dan 0.786 gacha bo'lgan oraliq (kulrang quti). Narx shu zonaga yuqoriga qaytganda sotuvga kiriladi. Daraja chiziqlari: 0.236, 0.382, 0.5, 0.618, 0.786.
+4. TP 1 = 1.272 darajasi (fibo 1 dan pastda, kengayish).
+5. TP 2 = 1.618 darajasi (fibo 1 dan pastda, kengayish; "1.618 test").
+Hisob formulasi (sotuv): diapazon = fibo0 - fibo1. TP1 = fibo1 - 0.272 x diapazon. TP2 = fibo1 - 0.618 x diapazon.
+Misol 1 (chap chizma): 0 = 3182.896; 0.236 = 3153.503; 0.382 = 3135.319; 0.5 = 3120.62; 0.786 = 3085.002; 1 = 3058.349; TP1 (1.272) = 3024.473; TP2 (1.618) = 2981.379. Narx kulrang quti ichiga qaytib, keyin TP1 va TP2 tomon tushgan.
+Misol 2 (o'ng chizma): 0 = 3183.633; 0.236 = 3154.530; 0.382 = 3136.526; 0.5 = 3121.974; 0.618 = 3107.422; 0.786 = 3086.705; 1 = 3060.315; TP1 (1.272) = 3026.772; TP2 (1.618) = 2984.104. Narx avval 0.5 atrofigacha yuqoriga qaytgan, keyin tushib TP2 ga yetgan.
+
+[Fibo strategiya, 5-bet] GRAFIKDA MISOLLAR
+Ikkita haqiqiy grafik misoli (sotuv), kirish zonasi 0.382-0.786 oralig'ida (kulrang quti).
+Misol 3 (chap): 0 = 2940.049; 0.236 = 2935.465; 0.5 = 2930.337; 0.618 = 2928.045; 0.786 = 2924.782; 1 = 2920.626; TP1 (1.272) = 2915.343; TP2 (1.618) = 2908.623. Yutuvchi shamning pastki nuqtasi fibo 1 deb olingan.
+Misol 4 (o'ng): 0 = 2939.870; 0.382 = 2932.519; 0.5 = 2930.248; 0.618 = 2927.977; 0.786 = 2924.744; 1 = 2920.626; TP1 (1.272) = 2915.391; TP2 (1.618) = 2908.733. Narx kulrang qutiga qaytgach pasaygan va TP2 dan o'tib ketgan.

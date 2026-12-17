@@ -1,0 +1,797 @@
+#OCR-SIDECAR sha1=b57c378f139a21a2284d6c1dcb5addf1f9e31866 langs=eng dpi=200
+[Sahifa 1]
+It's soooo simple
+T e c h n i c a l  A n a l y s i s  S i m p l i f i e d !
+SIMPLE
+TRADING BOOK
+MAKE MONEY WITH
+
+[Sahifa 2]
+Introduction
+- What Is cryptocurrency trading?
+Cryptocurrency trading means taking a financial
+position on the price direction of individual
+cryptocurrencies against the dollar (in
+crypto/dollar pairs) or against another crypto, via
+crypto to crypto pairs.
+- How to Trade Cryptocurrency?
+Step 1: Make a cryptoexchange account.
+(Binance, Coibase, Crypto.com, FTX etc.)
+Step 2: Fund your account.
+Step 3: Pick a crypto to invest in.
+Step 4: Choose a strategy. (From our Book)
+Step 5: Store your cryptocurrency.
+
+[Sahifa 3]
+Book chapters
+1. Psychology
+2. Candle Stick Patterns
+3. Trading Strategies
+4. Chart Patterns
+
+[Sahifa 4]
+Simple Trading Book
+Page. 6 Fear of Missing Out
+Page. 7 Health Hazards Associated with
+Page. 8-9 How to Avoid FOMO
+Page. 10-25 Candle Stick Patterns
+Page. 26-34 Trading Strategies
+Page. 35-56 Chart Patterns
+Page. 57-64 Printable Sheets
+
+[Sahifa 6]
+Fear of missing out
+How to Deal with Crypto FOMO?
+“Hey, Max, did you know you missed out on Dogecoin?”
+“Everyone made a fortune off it.”
+Many investors are terrified by questions like these. So much so
+that there is even a term for it: FOMO (fear of missing out).
+Research has found FOMO is more predominant in people ages
+FOMO is a term that’s popular in the cryptocurrency community,
+a market that has become associated with irrational and
+sometimes unsubstantiated trading decisions.
+What Is FOMO in Cryptocurrency Investing?
+FOMO in the crypto world occurs when a person makes an
+irrational decision to trade or invest in a crypto asset based on
+some piece of information received without properly verifying
+the source and or accuracy of it.
+FOMO in cryptocurrency leads people to buy assets at their
+highest prices or even sell them at their lowest, rather than vice
+versa, which would be better advised. Sometimes, the
+consequences of crypto FOMO can be worse and more profound
+than a loss of invested capital—it can lead to damaging
+situations such as disconnection from family, anxiety, and
+depression.
+
+[Sahifa 7]
+Health Hazards Associated
+with FOMO
+When a person loses trading capital in a bad investment,
+especially a large amount, it might affect them mentally.
+In turn, this failure can be reflected in other aspects of their life,
+such as relationships, connections with family and friends, and
+more. The person starts experiencing social decline and
+gradually becomes dysfunctional if extra care isn’t taken.
+In an 80-year study of male Harvard students on what makes a
+good life, the fourth director of the study, Robert Waldinger,
+mentioned, “The surprising finding is that our relationships and
+how happy we are in our relationships has a powerful influence
+on our health.”
+Waldinger’s explanation also can be applied to crypto investing.
+FOMO in crypto not only can affect people’s portfolios but also
+can translate to how healthy they are and the quality of their
+lives.
+
+[Sahifa 8]
+How to Avoid FOMO as a Trader
+Take the Time to Research
+FOMO is compulsive and driven by information received from a
+variety of channels. Usually, news like that isn’t verified and is
+interpreted to suit a personal bias.
+Rely on Trusted Media Outlets
+Conducting research gives you with an edge in overcoming
+FOMO. Still, an additional helpful practice is having a list of
+expert individuals and media to turn to for more information.
+Relying on these selected media outlets and influencers as
+secondary sources contributes to better decision making on
+whether to buy or sell a crypto asset. The extra details and
+clarity can help inform trading or investment decisions.
+You Can’t Win All the Time
+Life is a combination of ups and downs; coming to this
+realization gives an investor a logical perspective and better
+grounding. Understanding that one can’t always be ina
+profitable position in investing sets the tone for more wins and
+being able to handle occasional losses. Not even Bitcoin
+advocates like MicroStrategy co-founder Michael Saylor are
+always on the winning side of the crypto market. An crypto
+investor’s or trader’s best bet is to develop strategies that make
+it easy to spot FOMO.
+
+[Sahifa 9]
+How to Avoid FOMO as a Trader
+Developing a Guiding Strategy
+Having a guiding principle is a constructive way to get over the
+effects of FOMO. It means maintaining a checklist to prevent
+making drastic decisions or jumping too quickly on the market
+bandwagon. Your strategy will incorporate nuances like the use
+case of the crypto assets that you’re considering, its tokenomics,
+and more. Combine fundamental and technical analysis
+whenever possible to shield yourself from poorly thought-out
+trading decisions.
+Know the Market Is Cyclical
+The cryptocurrency market, like others in the financial world,
+moves in an up-and-down cycle, with bullish and bearish
+periods. The bull market comprises a series of price highs, and
+the bear market comes with lows—and with people losing
+money. Understanding this cycle will help reduce the risk of
+being driven by FOMO, when you can recognize the right time to
+enter and exit a trade.
+The Bottom Line
+Forms of FOMO have been a part of human existence long before
+cryptocurrency was invented. With cryptocurrency, it can be
+detrimental because of the potential for losing an entire
+investment. Following guidance with discipline can help
+investors avert the danger and influence of cryptocurrency
+FOMO.
+
+[Sahifa 11]
+What is a Candle Stick?
+A candlestick is a single bar on a candlestick
+price chart, showing traders market movements
+at a glance.
+Each candlestick shows the open price, low
+price, high price, and close price of a market for
+a particular period of time.
+The body, which represents the open-to-close
+range.
+The wick, or shadow, that indicates the
+intra-day high and low.
+The color, which reveals the direction of
+market movement — a green body indicates a
+price increase, while a red body shows a
+price decrease.
+High Price High Price
+Close Price Open Price
+Open Price Close Price
+nil Low Price Low Price
+
+[Sahifa 13]
+Hammer candlestick pattern consists of a
+small body and a long wick extending from
+the bottom.
+This pattern can be seen at the support line
+of a downward trend (see example below).
+Hammer candlesticks typically occur after a
+price decline.
+Hammer candlesticks indicate a potential
+price reversal to the upside. The price must
+start moving up following the hammer; this
+is called confirmation.
+. upper wick
+Long lower
+wick —_
+Hammer
+candle-stick
+fu bouncing off
+support
+
+[Sahifa 14]
+This is a three-stick pattern: one shortUbodi —
+candle between a long red and a long
+green candle.
+The middle candle of the morning star
+captures a moment of market indecision
+where the bears begin to give way to bulls.
+The third candle confirms the reversal and
+can mark a uptrend.
+i [ Bullish candle
+stick
+In some cases —
+there willbea
+gap down
+Second candle
+stick can be
+red or green
+
+[Sahifa 15]
+The bullish engulfing pattern is formed of
+two candlesticks. The first candle is a short
+red body that is completely engulfed by a
+larger green candle.
+The buying pressure increases, leading toa
+reversal of the downtrend.
+The second Bullish candlestick is engulfing
+the body of the first bearish candle stick.
+é i n 1 candle is
+bullish
+Bearish a
+| candle stick
+
+[Sahifa 16]
+This pattern is made up of three long green
+candles in a row, this pattern also has to
+open and close higher than the previous
+period.
+Three White Soldiers is a strong bullish
+signal that shows up after a downtrend.
+This pattern is considered a reliable
+reversal pattern when confirmed by other
+technical indicators like the relative
+strength index (RSI).
+l i 4 Bullish
+H : ti direction
+Three long
+ri] candle sticks
+
+[Sahifa 18]
+The hanging man is the same pattern as the
+hammer, only inversed. Thus, it is formed bya
+green or red candlestick with a short body
+and a long lower shadow. It shows up at the
+end of an uptrend. It suggests a considerable
+sell-off during a given period, but bulls could
+temporarily push prices higher, after which
+they lose control.
+Little to NP
+_ upper wic
+i oie coon
+
+[Sahifa 19]
+The shooting star is the opposite of an
+inverted hammer. It consists of a red candle
+with a short body and a long upper shadow.
+Generally, the market will gap a bit higher on
+the candlestick opening and will surge toa
+local peak before closing just below the open.
+The body can sometimes be almost
+non-existent.
+Long upper
+a. Wick
+Little to no
+lower wick
+
+[Sahifa 20]
+The bearish engulfing is the inverse version of
+a bullish engulfing. The first candle hasa
+small green body and is completely covered
+by the next long red candle. This pattern
+comes at the peak of an uptrend and suggests
+a reversal. The lower the second candle
+continues, the more momentum the bearish
+move will have.
+Bearish candle opens
+forty at, or above we
+pervious canates
+/(, a close.
+| ie Bearish candle closes
+below the pervious
+\ candle's open
+
+[Sahifa 21]
+Again, the evening star is the inverse version
+of the bullish morning star, and it represents a
+three-stick pattern. It consists ofa
+short-bodied candle that comes between a
+long green candle and a large red candle.
+Star
+/ Strong finish into first
+. oo candle body
+
+[Sahifa 22]
+The three black crows are like the bullish
+three white soldiers but only inversed. It
+comprises three long straight reds with short
+or almost non-existent shadows. Every new
+candle opens relatively at the same price as
+the previous candle, but it goes much lower
+with every close. This is regarded as a strong
+bearish signal.
+af ‘ Direction
+i | ql |
+att | |
+LZ f
+
+[Sahifa 23]
+BILATERAL
+Candle-Stick Patterns
+These candle-stick patterns
+can move in either direction
+
+[Sahifa 24]
+The Doji candlestick has an exceptionally
+small body and long shadows. While it is
+generally perceived as a trend continuation
+pattern, traders should be careful because it
+might also end up with a reversal. To avoid
+confusion, you should open a position a few
+candles after Doji when the situation
+becomes clear.
+Indecision
+reversal of trend
+rs = Potential
+direction
+
+[Sahifa 25]
+Like Doji, the spinning top is a candlestick
+with a short body. However, the two shadows
+are of equal length, leaving the body right in
+the middle. This pattern also indicates
+indecision and may suggest a period of rest or
+consolidation after a significant rally or price
+decline.
++ | Potential
+direction
+
+[Sahifa 27]
+Trading terms you will
+need to know
+Target = Take your profits/Target price has hit
+Entry = We buy here/Enter into the Trade
+Stoploss = Sell for a loss in case Trade doesn't go
+as planned/Maximum Trade loss
+Retest = Price is at a key level again/ Bouncing
+off price
+Ratio (1:3) = Three units of expected gain to one
+unit of potential loss would be represented as a
+1:3 ratio
+
+[Sahifa 28]
+Price Reject
+i g : Neckline
+In the above chart, the price is getting rejected again and again by
+touching the neckline; in this type of pattern, we should take bullish
+trade only, and we will take the trade only when the price breaks the
+neckline and take a retest.
+Sometimes we make Support
+this mistake. Whenever 7
+the price breaks the =
+neckline, we yw
+immediately buy there,
+and our trade fails.
+We don't want to make such a mistake; we must wait again
+whenever the price breaks the neckline. When the price
+takes a retest and tries to move up with a bullish candle, we
+have to buy.
+
+[Sahifa 29]
+We call this pattern the Symmetrical
+Continuation Triangle; in this type of ‘eS
+pattern, we should look for buying at
+opportunities sometimes, these
+patterns also fail, but whenever we
+see such a pattern, we have to go to
+the buying side.
+Now we have to wait for the break of Dont buy here
+the neckline by forming a neckline in
+such a pattern. When the price breaks NX
+its previous high, then we can buy. /\ WAS
+Whenever the price breaks the neckline, then there is no
+immediate buy. Here we have to wait for a retest. When price
+retests and price forms a bullish candle, then we can buy.
+Buy on next
+r= candle
+Retest ™
+As we know that after retest, we need a Tye
+bullish candle, after that, we can buy on -
+the next candle.
+
+[Sahifa 30]
+In the chart, we can see a pattern,
+_ which we also call a continuation
+; wedge pattern. In this pattern, we
+\ can find a downside movement. Now
+— we have to understand here where
+we have to enter here and where to
+keep the target.
+Sometimes we make this mistake;
+as soon as the neckline ——
+breaks, we sell it there. We don't
+have to do this because _
+sometimes the price breaks the ; /
+neckline and moves up, so we Don'tsell here
+have to wait for the previous low to
+break in such a situation.
+We have to enter the trade when the
+previous low is broken.
+Here we can see that the price has broken its previous low.
+This means we have got the confirmation and we
+have to go to the sell side.
+Now we will wait for the retest here.
+ae We do not have to enter the trade
+, until the price is retested. When the
+—“ price is retested, then we have to
+Previous Low enter here.
+Here the price retested after IS
+breaking the previous Vv;
+low, and the price is trying to move ee
+down with a bearish candle; now, Retest /
+we have to enter here and place the
+stop loss above the previous high. Entry
+
+[Sahifa 31]
+In the above chart we can see a
+pattern, which has not been
+completed. This pattern is created
+when the price is in a downtrend.
+We can also call it a Symmetrical
+Continuation Triangle. Whenever —
+such a pattern is formed, we can — —
+see a downside momentum.
+Now that this pattern is not completed here, we have to
+wait for the pattern to be completed. When the pattern is
+complete, then we will take a position here.
+Here the price has broken the
+neckline; here we can
+also say that the previous low break
+me evel 1 now as soon as the price has broken
+Asie the neckline, we will enter there.
+Here we can also place our stop loss at
+level 1 and also at level 2. But we will
+place our stop loss here at level 2.
+Selling Opportunity \
+
+[Sahifa 32]
+In this chart, we can seea
+pattern. Which we also call the
+flag (bearish) pattern.
+' This type of pattern is formed in
+- adowntrend. Now we have to
+enter here; we have to wait till
+the price breaks the neckline.
+Price has broken the neckline ~
+here. »S
+Now let's make a selling position
+here in this type of pattern. Selling XZ
+opportunity
+
+[Sahifa 33]
+This type of pattern is formed after an upside or
+downside momentum, which we call consolidation.
+; ; Whenever such a pattern is found
+Horizontal line .
+in the chart, then we have to take
+4 Resistance the high and low on the horizontal
+7 line, which means add support and
+A resistance and wait for the price to
+Support — exit the horizontal line either the
+price will go down or else Upside
+Buy
+Retest mere
+As soon as the candle comes out of the resistance, then we have to
+wait for the retest, and as soon as the retest happens, after a bullish
+candle, we have to enter, as explained to you above.
+In A we are confirmed that yes we have a Bullish
+Momentum can be found and we enter on B
+
+[Sahifa 34]
+STRATEGY 7
+The pattern we can see in the chart
+it's called the flag
+Fe pattern. This is a bullish pattern.
+~~ Whenever sucha Pattern
+is formed, we can get good bullish
+momentum. Now we will
+enter here only when the price
+breaks the previous high.
+Here the price has broken the _*
+neckline, but it does not mean : = en
+that we will buy here; if the price
+keeps moving below the previous ee,
+high, the pattern may fail. If we want
+to make a proper entry here, we will
+have to wait for the last high to break
+In this chart, we can see
+rf A, B, C, Candle
+~~ Here we can notice that if we enter
+after A, then our stop loss will get
+— bigger. B becomes a bearish
+candle C becomes a bullish
+candle.
+
+[Sahifa 36]
+Double Top
+Mi stop
+Tel
+/ target
+Example
+i, hae
+=i Al
+se me }
+Time frame: 2H
+
+[Sahifa 37]
+Falling Wedge
+target
+Nowe-
+/ eee = stop
+Example
+eh q
+‘hy | rm mt i La
+" ye inl Ly lini
+4 tid
+Chart: GRT/USDT
+Time frame: 4H
+
+[Sahifa 38]
+Head and Shoulders
+Example
+‘ual Py
+Ha Wha
+nents
+
+[Sahifa 39]
+Rising We dge
+| » target
+Example
+| | My : Mush ih ) t ¥
+coat eae
+ni Date: 06 Aug’ 22
+
+[Sahifa 40]
+Double Bottom
+Example
+/ la ul T fi
+Null |
+tai A
+il Date: 29 Sep’ 22
+
+[Sahifa 41]
+Inverse Head and Shoulders
+target
+\ neckline Fill
+Example
+| , hs, hy My :
+Wn i
+i : Wi |
+aA i
+Chart: BATA INDIA
+Time frame: 1H
+
+[Sahifa 42]
+Falling Wedge
+\ fi target
+\ ‘ AVA entry
+Example
+
+[Sahifa 43]
+Bullish Rectangle
+target
+: fF all
+‘Alby stop
+Example
+i it
+ty Ri , hl
+Chart: GBPJPY
+Time frame: 4H
+nil Date: 13 Aug* 20
+
+[Sahifa 44]
+Rising Wedge
+\ exes stop
+4 "4 al target
+Example
+ity
+, ry ni / Ih it ts
+tn i i
+hin ! Nihal
+Chart: BTCUSDT
+Time frame: 4H
+
+[Sahifa 45]
+Bullish Pennant
+target
+a eum StOD
+Example
+‘ci, os
+! i We -
+wert :
+Chart: ENJUSDT
+Time frame: 18H
+
+[Sahifa 46]
+Bearish Rectangle
+VA i
+7 entry
+1 target
+Example
+ait iy
+hia
+i My ti
+yn n |
+Chart: GALAUSDT
+Time frame: 2H
+
+[Sahifa 47]
+Bearish Pennant
+\ A~ mo STOP
+target
+Example
+‘ Naa a
+a ! 1 ih
+
+[Sahifa 48]
+Triple Top
+— resistance level
+TIAN
+Example
+ins r | 1
+
+[Sahifa 49]
+Triple Bottom
+resistance level |
+1 support level
+Example
+wl | rl
+
+[Sahifa 50]
+Bearish Diamond Pattern
+Example
+Wy | i hy If
+ity is
+
+[Sahifa 51]
+Rounding Bottom
+\ resistance level N
+Example
+ty ‘ | Tl i
+re i |
+i a iy
+q Ma i, Zz:
+\ | i lain, | it Hl
+Se i it Ma, i" g :
+oe ee a 7 :
+Chart: AVAXUSDT
+Time frame: 1D
+
+[Sahifa 52]
+Rounding Top
+} support level VA
+Example
+Hast,
+H fs ' "
+i h, : | ue Ay
+Chart: AUDUSD
+Time frame: 4H
+nil Date: 19 Sep 19
+
+[Sahifa 53]
+Cap and Handle
+resistance level j
+Example
+fail
+i iy Lt li hee uy
+"Tite fea aH
+
+[Sahifa 54]
+Inverse Cap and Handle
+support level ~
+Example
+a J \ a p
+pal - *y, he MN
+by sa i" \ ML
+Chart: XAUUSD
+Time frame: 4H
+
+[Sahifa 55]
+Printable Pattern
+Sheets
+Double Top Falling Wedge
+target
+stop qi
+; wi entry
+neckline << entry W
+) qq Stop
+target
+Head and Shoulders Rising Wedge
+eum stop
+stop y
+- entry
+neckline entry ~ |
+| target
+target
+
+[Sahifa 56]
+Printable Pattern
+Sheets
+Double Bottom Inverse Head and Shoulders
+target
+target
+\ | \ neckline L
+neckline entry
+stop
+Falling Wedge Bullish Rectangle
+target
+\ target |
+: entry
+stop
+- eum StOD
+
+[Sahifa 57]
+Printable Pattern
+Sheets
+Bullish Pennant Rising Wedge
+target
+| eeu StOP
+= entry A
+entry
+a: Stop 4 \
+target
+Bearish Rectangle Bearish Pennant
+\ eum StOD \
+i: _ STOP
+entry
+AY target \ target
+
+[Sahifa 58]
+Printable Pattern
+Sheets
+Triple Top Triple Bottom
+resistance level
+, resistance level
+support level
+support level
+Bullish Diamond Pattern Bearish Diamond Pattern
+
+[Sahifa 59]
+Printable Pattern
+Sheets
+Rounding Bottom Rounding Top
+\ resistance level / TWN
+| | | | WZ support level
+Cap and Handle Inverse Cap and Handle
+resistance level 4
+support level
+
+[Sahifa 60]
+Printable Pattern
+Sheets
+Bearish Expanding Triangle Bullish Expanding Triangle
+Downward Flag Upward Flag
+
+[Sahifa 61]
+BILATERAL CHART PATTERNS
+CONTINUATION CHART PATTERNS
+Double Bottom
+Rising Wedge
+Falling Wedge
+Ascending Triangle
+Bullish Rectangle
+Bearish Rectangle
+Descending Triangle
+Inverse Head and Shoulders Falling Wedge
+Bullish Pennant
+Bearish Pennant
+Symmetrical Triangle
+REVERSAL CHART PATTERNS
+
+[Sahifa 62]
+I Yi Bol oa,
+| a yl =
+. o | Stop hl Stop
+jE | / ( iy! yi
+} hh I
+Flag] Pennant} Cup,With Handle Ascending Triangle
+| ~ Buy i. | I f
+| | fy fe
+i] Aste “ Fe i es
+| sto 2
+symmetrical Triangle Measured Move Up Ascending Scallop 3 Rising Valleys
+es _— PATTERNS (GOING DOWN) "aaa
+\ Stop f | ih I sop
+5 Sz My | ] is tlt Hy )
+, ea Bary”
+Flag] Pennant) Inverted Cup. With Handlegmm Descending Triangle
+I, pall "; Oe a!
+oN Phyl an
+Bo oer : ce
+Symmetrical Triangle ummm Measured Move Down Ascending Scallop 3 Descending Peaks
+TTS | LS
+hh [Buy] | Waa
+| ft | fh ah cea
+Ny Oh <> ‘ ‘ | i Nyt
+oll ar Mm j
+Double Bottoms Head & Shoulders (Top)
+Mh, My i; | at wh
+hi | | yl
+Fl ! 4 if \ ‘f Ml i, Fle iE
+Head & Shoulders (Bottom)

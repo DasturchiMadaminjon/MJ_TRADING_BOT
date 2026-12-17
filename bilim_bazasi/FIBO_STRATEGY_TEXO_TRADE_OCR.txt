@@ -1,0 +1,37 @@
+#OCR-SIDECAR sha1=2bc7017288e31d415ce7727de5e8afbb248a029e langs=eng dpi=200
+[Sahifa 1]
+FIBONACCI
+STRATEGIYALARI
+fibo+engulf, 1.618 test
+Tr_Muhammad
+
+[Sahifa 2]
+Kurs rejasi
+engulf1.
+fibonacci2.
+fibo tashqi darajasi 1.6183.
+hulosa4.
+1
+
+[Sahifa 3]
+Enulfing bar shamdon naqgsh
+Engulfing paneli, uning nomida aytilganidek, oldingi shamni to'lig
+yutganda hosil bo'ladi. Yutish paneli oldingi bir nechta shamni yutib
+yuborishi mumkin, lekin uni yutuvchi bar deb hisoblash uchun kamida
+bitta shamni to'lig iste'mol gilish kerak.
+S022! sho Ayiglarni yutish shamdonning eng muhim nagqshlaridan biridir.
+<Si0 yupgeh thes) Ush, b
+USAT key
+Bu shamdonning namunasi ikkita korpusdan iborat:
+yopilish narxi engulf
+Birinchi tanasi ikkinchisidan kichikrog, boshqacha aytganda, ikkinchi
+tanasi avvalgisini qamrab oladi. Quyidagi rasmga qarang:
+e e e e e e e 2
+
+[Sahifa 4]
+e e e e e e e e e e
+e e e e e e e e e e
+fiboni 0 nuqtasini goying yaaa ena
+_TP2 ne en
+e e e e e e e e 3
+e e e e e e e e

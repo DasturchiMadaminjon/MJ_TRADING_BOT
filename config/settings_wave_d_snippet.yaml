@@ -1,0 +1,42 @@
+# D to'lqini (kitob qoidalari): ixtiyoriy sozlamalar namunasi. Bu fayl bot tomonidan O'QILMAYDI.
+# Hammasi kodda standart qiymatga ega: settings.yaml ga qo'shmasangiz ham bot ishlaydi.
+# Kerakli bo'limni o'zingizning config/settings.yaml ga ko'chiring. Batafsil: YORIQNOMA.md
+
+# Sessiya / killzone (vaqtlar UZT). enabled: true + mode: block => killzone tashqarisida
+# forex va oltin signali BERILMAYDI. Avval mode: warn bilan kuzating.
+session:
+  enabled: true
+  mode: block            # block | warn | off
+  crypto_mode: warn      # kripto 24/7: sukut faqat ogohlantirish
+  utc_offset_hours: 5    # Toshkent
+  reminders: true        # killzone boshida tekshiruv ro'yxati (Telegram)
+  reminder_window_min: 15
+  # killzones:           # berilmasa: London 10:00-14:00, NY 17:00-20:00
+  #   - {name: london_killzone, start: "10:00", end: "14:00"}
+  #   - {name: ny_killzone,     start: "17:00", end: "20:00"}
+
+smc:
+  # signal_mode: "BOS + Pullback"                     # kitob pullback modelini yoqish
+  # signal_mode: "BOS + Fibo Engulfing"               # Fibo + engulfing modelini yoqish
+  # signal_mode: "BOS + Pullback + Fibo Engulfing"
+  htf_alignment: block   # block | score | off  (qarshi trend faqat CHoCH bilan)
+  bos_fresh_only: true   # BOS faqat yangi sindirishda (eski xatti-harakat: false)
+  min_rr: 1.5            # faqat Pullback / Fibo+Engulfing uchun
+  ob_strength: 1.5       # Order Block: tana >= 1.5 * ATR
+  # pullback_zone: [0.5, 0.786]
+  # pullback_max_age: 20
+  # engulf_max_age: 10
+  # sl_buffer_atr: 0.1
+  # counter_trend_tp: [1.0, 1.5, 2.0]
+
+risk:
+  max_daily_losses: 2          # bugun shuncha SL bo'lsa yangi signal yo'q (0 = o'chiq)
+  correlation_mode: block      # block | warn | off
+  correlation_window_hours: 24
+  # max_risk_pct: 2.0          # trend.risk_perc shundan oshmasin (berilmasa faqat ogohlantirish)
+
+news:
+  # min_impact: medium         # 2-3 yulduzli yangiliklar (sukut: faqat 3 yulduz)
+
+# MT5 bitta savdo riski settings.yaml da emas, bazada:
+#   python scripts/risk_guard_settings.py max_risk 2

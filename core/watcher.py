@@ -4,6 +4,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, Optional
 import pandas as pd
 
+from utils.timeframes import resolve_htf
+
 logger = logging.getLogger('GeminiBot.Watcher')
 
 class MarketWatcher:
@@ -54,13 +56,18 @@ class MarketWatcher:
             logger.error(f"LTF tahlil xatosi ({symbol}): {e}")
             return None
 
+    def htf_timeframe(self) -> str:
+        """Skaner oynasidan qat'iy yuqori oyna (yoki `mtf.higher_tf` qo'lda berilgan bo'lsa shu)."""
+        base = self.cfg.get('timeframe', self.timeframe)
+        return resolve_htf(base, self.cfg.get('mtf') or {})
+
     async def get_htf_trend(self, symbol: str) -> Optional[str]:
         """Yuqori timeframe trendini aniqlash (Asinxron MTF PRO)"""
         mtf_cfg = self.cfg.get('mtf', {})
         if not mtf_cfg.get('enabled', True):
             return None
 
-        htf = mtf_cfg.get('higher_tf', '1h')
+        htf = self.htf_timeframe()
         ema_p = mtf_cfg.get('ema_period', 200)
 
         try:

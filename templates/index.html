@@ -1,75 +1,466 @@
 <!DOCTYPE html>
 <html lang="uz">
 <head>
-    <meta charset="UTF-8">
-    <title>TITAN V27.2 | GENETIC MASTER ENGINE</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Titan SMC v27.4 — Jonli Kuzatuv va Analiz</title>
+  <style>
+    :root {
+      --bg-0: #060913;
+      --bg-1: #0c1222;
+      --glass: rgba(17, 25, 45, 0.72);
+      --glass-border: rgba(255, 255, 255, 0.10);
+      --text: #e6edf7;
+      --muted: #8b9bb8;
+      --accent: #00f5ff;
+      --accent-2: #8b5cf6;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at 15% 10%, rgba(139, 92, 246, 0.16), transparent 40%),
+                  radial-gradient(circle at 85% 90%, rgba(0, 245, 255, 0.12), transparent 45%),
+                  var(--bg-0);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    .glass {
+      background: var(--glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--glass-border);
+      border-radius: 16px;
+      box-shadow: 0 10px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 22px;
+      margin: 14px 18px 0;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.1rem;
+      letter-spacing: 0.4px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .pill {
+      font-size: 0.78rem;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--glass-border);
+      color: var(--muted);
+    }
+    .btn {
+      border: none;
+      border-radius: 10px;
+      padding: 9px 16px;
+      font-weight: 700;
+      font-size: 0.85rem;
+      cursor: pointer;
+      color: #fff;
+      background: linear-gradient(135deg, #2563eb, var(--accent-2));
+      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
+      transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s ease, opacity 0.2s;
+    }
+    .btn:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(139, 92, 246, 0.45); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+    .btn-danger {
+      background: linear-gradient(135deg, #dc2626, #991b1b);
+      box-shadow: 0 4px 16px rgba(220, 38, 38, 0.35);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 290px 1fr;
+      gap: 16px;
+      padding: 16px 18px 24px;
+    }
+    .sidebar { padding: 14px; max-height: calc(100vh - 108px); overflow-y: auto; }
+    .section-title {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      font-weight: 700;
+    }
+    .sym-item {
+      padding: 11px 12px;
+      border-radius: 12px;
+      margin-bottom: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .sym-item:hover { background: rgba(255, 255, 255, 0.07); transform: translateX(2px); }
+    .sym-item.active {
+      background: rgba(0, 245, 255, 0.09);
+      border-color: rgba(0, 245, 255, 0.35);
+    }
+    .sym-name { font-weight: 700; font-size: 0.95rem; }
+    .sym-price { font-size: 0.84rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .badge {
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      text-transform: uppercase;
+    }
+    .b-ok { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+    .b-rej { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+    .b-wait { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+    .main-col { display: flex; flex-direction: column; gap: 16px; }
+    .hero-card { padding: 18px; }
+    .hero-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .chart-box {
+      width: 100%;
+      min-height: 280px;
+      max-height: 460px;
+      border-radius: 12px;
+      background: rgba(6, 9, 19, 0.65);
+      border: 1px solid var(--glass-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .chart-box img { width: 100%; max-height: 460px; object-fit: contain; display: block; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi {
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--glass-border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .kpi-label { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; }
+    .kpi-val { font-size: 0.96rem; font-weight: 700; margin-top: 2px; }
+    .ai-box {
+      background: rgba(6, 9, 19, 0.55);
+      border: 1px solid var(--glass-border);
+      border-radius: 12px;
+      padding: 13px 15px;
+      white-space: pre-wrap;
+      font-size: 0.88rem;
+      color: #d7e2f2;
+    }
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .sub-card { padding: 16px; }
+    .log-list { list-style: none; display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+    .log-item {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      font-size: 0.82rem;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      padding: 11px 16px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.94);
+      border: 1px solid rgba(0, 245, 255, 0.35);
+      color: var(--text);
+      font-size: 0.86rem;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(10px);
+      transition: all 0.25s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { max-height: 260px; }
+    }
+  </style>
 </head>
 <body>
-
-<div class="dashboard-container">
-    <!-- 🧬 GENETIC EVOLUTION MONITOR -->
-    <div class="genetic-monitor">
-        <div>
-            <span style="color: var(--accent-purple); font-weight: 800; margin-right: 10px;">🧬 GENETIC ENGINE:</span>
-            <span id="evolution-status">Evolving Optimization...</span>
-        </div>
-        <div id="mutation-cycle">
-            Cycle: <span id="gen-cycle">V27.2-BETA</span> | 
-            Fittest Score: <span id="fitness-score">0.982</span>
-        </div>
+  <header class="topbar glass">
+    <div class="brand">⚡ TITAN SMC v27.4 — JONLI KUZATUV</div>
+    <div class="controls">
+      <span id="lastSync" class="pill">Yangilanmoqda...</span>
+      <button id="btnAnalyze" class="btn">🔍 Analiz so'rash</button>
+      <button id="btnPanic" class="btn btn-danger">🛑 PANIC</button>
     </div>
+  </header>
 
-    <div class="header">
-        <div class="logo">
-            ⚡ TITAN <small>MASTER ENGINE</small>
-        </div>
-        <div id="clock">00:00:00</div>
-        <div class="status-panel">
-            <div class="badge online" id="st">SYSTEM LIVE</div>
-            <div class="badge evolution">AI VALIDATION: ON</div>
-            <button class="btn btn-panic" onclick="triggerPanic()">PANIC STOP</button>
-        </div>
-    </div>
+  <main class="layout">
+    <aside class="sidebar glass">
+      <div class="section-title">Instrumentlar</div>
+      <div id="symbolsList"></div>
+    </aside>
 
-    <!-- 📊 MARKET GRID -->
-    <div class="grid" id="symbols-grid">
-        <!-- JS orqali dinamik to'ldiriladi -->
-        <div class="card" style="display: flex; justify-content: center; align-items: center; min-height: 200px;">
-            <div class="loader">SYNCHRONIZING...</div>
+    <section class="main-col">
+      <div class="hero-card glass">
+        <div class="hero-head">
+          <div>
+            <h2 id="activeSymbolTitle">Instrument tanlang</h2>
+            <div id="activeAnalysisTime" class="sym-price">—</div>
+          </div>
+          <span id="activeVerdictBadge" class="badge b-wait">KUTILMOQDA</span>
         </div>
-    </div>
 
-    <!-- 🤖 AI REPORT & SIGNALS -->
-    <div class="signals-container">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h2 style="margin: 0; font-size: 1.5rem; letter-spacing: 1px;">📡 REAL-TIME SIGNALS</h2>
-            <div id="last-update" style="font-size: 0.8rem; color: var(--text-dim);">Last Scan: Just now</div>
+        <div id="chartBox" class="chart-box">
+          <span class="sym-price">Grafik rasmi hali yaratilmagan</span>
         </div>
-        
-        <div id="signals-log">
-            <!-- Signallar shu yerga tushadi -->
-            <div class="signal-row" style="color: var(--text-dim);">
-                <span>Symbol</span>
-                <span>Type</span>
-                <span>Entry / Reason</span>
-                <span>Quality</span>
-            </div>
-        </div>
-    </div>
-</div>
 
-<script src="/static/script.js"></script>
-<script>
-    function triggerPanic() {
-        if(confirm("DIQQAT! Barcha jarayonlarni to'xtatishga aminmisiz?")) {
-            fetch('/api/panic', {method: 'POST'})
-            .then(r => r.json())
-            .then(d => alert("PANIC MODE ACTIVATED!"));
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-label">Yo'nalish</div><div id="kDir" class="kpi-val">—</div></div>
+          <div class="kpi"><div class="kpi-label">Sifat Bali</div><div id="kQual" class="kpi-val">—</div></div>
+          <div class="kpi"><div class="kpi-label">Sessiya</div><div id="kSess" class="kpi-val">—</div></div>
+          <div class="kpi"><div class="kpi-label">Entry / SL / TP1</div><div id="kLevels" class="kpi-val">—</div></div>
+        </div>
+
+        <div class="section-title">AI va SMC Tahlil Xulosasi</div>
+        <div id="aiReasonBox" class="ai-box">Tahlil kutilmoqda...</div>
+      </div>
+
+      <div class="bottom-grid">
+        <div class="sub-card glass">
+          <div class="section-title">Soya Rejimi (R-Birlikdagi Statistika)</div>
+          <div id="shadowStats" class="ai-box">Ma'lumotlar yig'ilmoqda...</div>
+        </div>
+        <div class="sub-card glass">
+          <div class="section-title">Oxirgi Signallar Tarixi</div>
+          <ul id="signalsLog" class="log-list"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let stateData = { symbols: {}, signals: [], shadow_summary: {} };
+    let activeSym = null;
+
+    const showToast = (msg) => {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 3200);
+    };
+
+    const verdictBadgeClass = (v) => {
+      const up = String(v || "").toUpperCase();
+      if (up === "APPROVE" || up === "NO_AI") return "badge b-ok";
+      if (up === "REJECT") return "badge b-rej";
+      return "badge b-wait";
+    };
+
+    const renderSidebar = () => {
+      const list = document.getElementById("symbolsList");
+      list.replaceChildren();
+      const keys = Object.keys(stateData.symbols || {});
+      if (!keys.length) {
+        const empty = document.createElement("div");
+        empty.className = "sym-price";
+        empty.textContent = "Instrumentlar kutilmoqda...";
+        list.appendChild(empty);
+        return;
+      }
+      if (!activeSym || !stateData.symbols[activeSym]) {
+        activeSym = keys[0];
+      }
+      keys.forEach((sym) => {
+        const d = stateData.symbols[sym] || {};
+        const row = document.createElement("div");
+        row.className = "sym-item" + (sym === activeSym ? " active" : "");
+        row.addEventListener("click", () => {
+          activeSym = sym;
+          renderSidebar();
+          renderActiveSymbol();
+        });
+
+        const left = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "sym-name";
+        title.textContent = sym;
+        const price = document.createElement("div");
+        price.className = "sym-price";
+        price.textContent = `${d.price || "0.000"} ${d.htf_trend ? "• " + d.htf_trend : ""}`;
+        left.appendChild(title);
+        left.appendChild(price);
+
+        const badge = document.createElement("span");
+        badge.className = verdictBadgeClass(d.ai_verdict);
+        badge.textContent = d.ai_verdict || (d.smc_summary && d.smc_summary.quality ? `${d.smc_summary.quality}%` : "SCAN");
+
+        row.appendChild(left);
+        row.appendChild(badge);
+        list.appendChild(row);
+      });
+    };
+
+    const renderActiveSymbol = () => {
+      const titleEl = document.getElementById("activeSymbolTitle");
+      const timeEl = document.getElementById("activeAnalysisTime");
+      const badgeEl = document.getElementById("activeVerdictBadge");
+      const chartBox = document.getElementById("chartBox");
+      const kDir = document.getElementById("kDir");
+      const kQual = document.getElementById("kQual");
+      const kSess = document.getElementById("kSess");
+      const kLevels = document.getElementById("kLevels");
+      const aiBox = document.getElementById("aiReasonBox");
+
+      if (!activeSym || !stateData.symbols[activeSym]) return;
+      const d = stateData.symbols[activeSym];
+      const smc = d.smc_summary || {};
+
+      titleEl.textContent = `${activeSym} (${d.price || "0.000"})`;
+      timeEl.textContent = d.last_analysis_time ? `Oxirgi tahlil: ${d.last_analysis_time}` : "Hali tahlil qilinmagan";
+      badgeEl.className = verdictBadgeClass(d.ai_verdict);
+      badgeEl.textContent = d.ai_verdict || "KUTILMOQDA";
+
+      chartBox.replaceChildren();
+      if (d.chart_url) {
+        const img = document.createElement("img");
+        img.src = d.chart_url;
+        img.alt = `${activeSym} SMC Chart`;
+        chartBox.appendChild(img);
+      } else {
+        const ph = document.createElement("span");
+        ph.className = "sym-price";
+        ph.textContent = "Ushbu instrument uchun grafik rasmi hali chizilmagan";
+        chartBox.appendChild(ph);
+      }
+
+      kDir.textContent = smc.direction || "—";
+      kQual.textContent = smc.quality ? `${smc.quality}%` : "—";
+      kSess.textContent = smc.session || "—";
+      kLevels.textContent = smc.entry ? `${smc.entry} / ${smc.sl} / ${smc.tp1}` : "—";
+      aiBox.textContent = d.ai_reason || smc.reason || "AI tahlili hali mavjud emas.";
+    };
+
+    const renderBottom = () => {
+      const shadowEl = document.getElementById("shadowStats");
+      const sum = stateData.shadow_summary || {};
+      const all = sum.ALL || {};
+      const app = sum.APPROVE || {};
+      const rej = sum.REJECT || {};
+      if (!all.total_signals) {
+        shadowEl.textContent = "Soya jurnalida hali signallar yo'q.";
+      } else {
+        shadowEl.textContent =
+          `BARCHA: ${all.total_signals} ta | Yopiq: ${all.closed_count} | WinRate: ${all.win_rate_pct}% | E=${all.expectancy_r}R | PF=${all.profit_factor}\n` +
+          `APPROVE: ${app.total_signals || 0} ta | WinRate: ${app.win_rate_pct || 0}% | E=${app.expectancy_r || 0}R\n` +
+          `REJECT:  ${rej.total_signals || 0} ta | WinRate: ${rej.win_rate_pct || 0}% | E=${rej.expectancy_r || 0}R`;
+      }
+
+      const logEl = document.getElementById("signalsLog");
+      logEl.replaceChildren();
+      const sigs = (stateData.signals || []).slice(-12).reverse();
+      if (!sigs.length) {
+        const li = document.createElement("li");
+        li.className = "log-item";
+        li.textContent = "Signallar tarixi bo'sh.";
+        logEl.appendChild(li);
+        return;
+      }
+      sigs.forEach((s) => {
+        const li = document.createElement("li");
+        li.className = "log-item";
+        const left = document.createElement("span");
+        left.textContent = typeof s === "string" ? s : `${s.symbol || ""} ${s.direction || ""}`;
+        const right = document.createElement("span");
+        right.className = "sym-price";
+        right.textContent = typeof s === "object" && s.time ? s.time : "";
+        li.appendChild(left);
+        li.appendChild(right);
+        logEl.appendChild(li);
+      });
+    };
+
+    const fetchState = async () => {
+      try {
+        const res = await fetch("/api/symbols_data");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (data.err === "unauth") {
+          window.location.href = "/login";
+          return;
         }
-    }
-</script>
+        stateData = data;
+        document.getElementById("lastSync").textContent = `Yangilandi: ${new Date().toLocaleTimeString()}`;
+        renderSidebar();
+        renderActiveSymbol();
+        renderBottom();
+      } catch (err) {
+        document.getElementById("lastSync").textContent = "Aloqa xatosi";
+        console.error(err);
+      }
+    };
+
+    document.getElementById("btnAnalyze").addEventListener("click", async () => {
+      if (!activeSym) return;
+      const btn = document.getElementById("btnAnalyze");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/request_ai", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "technical", symbol: activeSym }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast(`${activeSym} uchun AI analiz navbatga qo'shildi`);
+      } catch (err) {
+        showToast("Analiz so'rovida xato yuz berdi");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btnPanic").addEventListener("click", async () => {
+      if (!confirm("DIQQAT: Barcha avtomatik jarayonlarni to'xtatish (PANIC) yoqilsinmi?")) return;
+      try {
+        const res = await fetch("/api/panic", { method: "POST" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast("🛑 PANIC rejimi faollashtirildi");
+      } catch (err) {
+        showToast("PANIC so'rovida xato yuz berdi");
+      }
+    });
+
+    fetchState();
+    setInterval(fetchState, 10000);
+  </script>
 </body>
 </html>

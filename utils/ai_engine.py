@@ -1,6 +1,7 @@
 import logging
 import asyncio
 import os
+import re
 import sys
 import base64
 from google import genai
@@ -16,6 +17,35 @@ except ImportError:
     _CLAUDE_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+
+# ── AI javobidan qaror (verdikt) o'qish ──────────────────────────────────────
+# Eng BIRINCHI uchragan belgi hal qiladi: "RAD ETILDI ... TASDIQLANDI" rad etiladi,
+# "NOT APPROVED" ("APPROVE" so'zini o'z ichiga oladi) ham rad etiladi.
+_VERDICT_WINDOW = 100
+_REJECT_RE = re.compile(
+    r"RAD\s+ET|NOT\s+APPROV|N'T\s+APPROV|DISAPPROV|REJECT|TASDIQLA(?:N)?MA"
+)
+_APPROVE_RE = re.compile(r"TASDIQLANDI|TASDIQLAYMAN|APPROVE")
+
+
+def parse_verdict(text) -> str:
+    """AI javobini 'approved' | 'rejected' | 'error' ga ajratadi.
+
+    - bo'sh javob yoki "❌ ..." (API xatosi) -> 'error' (signal o'tkazilmaydi,
+      lekin bu AI "rad etdi" degani emas, qayta urinish mumkin);
+    - boshidagi 100 belgida tasdiq yoki rad belgisi bo'lmasa -> 'rejected' (ehtiyotkor).
+    """
+    if text is None:
+        return "error"
+    stripped = str(text).strip()
+    if not stripped or stripped.startswith("❌"):
+        return "error"
+    head = stripped[:_VERDICT_WINDOW].upper()
+    reject = _REJECT_RE.search(head)
+    approve = _APPROVE_RE.search(head)
+    if approve and (not reject or approve.start() < reject.start()):
+        return "approved"
+    return "rejected"
 
 
 class AIEngine:
@@ -222,7 +252,12 @@ class AIEngine:
         persona = self.personas.get(context_type, self.personas["chat"])
         rag_text = ""
         if self.rag:
-            rag_text = self.rag.search(prompt)
+            try:
+                # RAG qidiruvi sinxron va og'ir: event loop ni qotirmasligi uchun thread da
+                rag_text = await asyncio.to_thread(self.rag.search, prompt)
+            except Exception as e:
+                logger.warning(f"[ENGINE] RAG qidiruvi xatosi: {type(e).__name__}")
+            rag_text = rag_text or ""
 
         full_instruction = f"{persona}\n\nKontekst: {rag_text}"
         contents = [prompt]
@@ -298,10 +333,6 @@ class AIEngine:
         # evaluator personasini ishlatamiz
         resp = await self.get_analysis(prompt, context_type="evaluator", image_bytes=image_bytes, provider=provider)
         
-        # Tasdiqlash mantiqi (stricter & safer)
-        # Xabarning faqat dastlabki 100 ta belgisini tekshiramiz (sababi verdict birinchi qatorda bo'lishi shart)
-        first_lines = resp[:100].upper()
-        if "TASDIQLANDI" in first_lines or "TASDIQLAYMAN" in first_lines or "APPROVE" in first_lines:
-            return True, resp
-        return False, resp
+        # Tasdiqlash mantiqi (stricter & safer): parse_verdict() ga qarang
+        return parse_verdict(resp) == "approved", resp
 
