@@ -38,5 +38,12 @@
 .\.venv_311\Scripts\python.exe -m pytest tests/ -v
 ```
 
+## Genetik kod (loyiha xaritasi)
+`GENETIK_KOD.md` -- dasturni noldan qayta yozish uchun hujjat. Kodni o'zgartirgach:
+```powershell
+.\.venv_311\Scripts\python.exe scripts\genetic_index.py --write
+```
+`.env.example` ni `.env` ga nusxalab, qiymatlarni faqat shu yerga yozing.
+
 ## Xavfsizlik
 `.env`, `*.db`, `*.session`, `payments/`, `mj_*_config.json` va maxfiy kalit fayllari `.gitignore` orqali himoyalangan va GitHub'ga yuklanmaydi.
