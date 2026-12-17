@@ -5,9 +5,11 @@ import json
 import hashlib
 import requests
 import subprocess
+import sys
 import webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from utils import launcher_path
 
 CFG_PATH = "mj_client_config.json"
 DEFAULT_SERVER_URL = "https://tadbiko.uz"
@@ -332,10 +334,21 @@ class MJTradingClientApp(tk.Tk):
         if not self.refresh_license_status():
             messagebox.showwarning("Obuna", "Botni ishga tushirish uchun faol obuna kerak.")
             return
-        if os.path.exists("bot.bat"):
-            subprocess.Popen(["cmd", "/c", "start", "bot.bat"])
-        else:
-            messagebox.showerror("Xato", "bot.bat fayli topilmadi.")
+        app_dir = (
+            os.path.dirname(sys.executable)
+            if getattr(sys, "frozen", False)
+            else os.path.dirname(os.path.abspath(__file__))
+        )
+        dirs = launcher_path.search_dirs(app_dir, os.getcwd())
+        path = launcher_path.find_launcher(dirs)
+        if not path:
+            messagebox.showerror("Xato", launcher_path.not_found_message(dirs))
+            return
+        try:
+            # start "" <yo'l>: yo'lda bo'shliq bo'lsa ham to'g'ri ochiladi; bat o'z papkasidan ishlaydi
+            subprocess.Popen(["cmd", "/c", "start", "", path], cwd=os.path.dirname(path))
+        except OSError as e:
+            messagebox.showerror("Xato", f"Botni ishga tushirib bo'lmadi: {e}")
 
 
 if __name__ == "__main__":
