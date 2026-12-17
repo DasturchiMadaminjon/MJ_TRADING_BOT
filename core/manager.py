@@ -87,6 +87,36 @@ class TradeManager:
             lines.append("\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi.")
         return "".join(lines)
 
+    def _handle_split_results(self, results, sym, sig) -> str:
+        """TP1/TP2/TP3 split natijalarini kuzatuvga yozadi va Telegram matnini qaytaradi."""
+        logins = {r.get("login") for r in results}
+        multi = len(logins) > 1
+        lines, untracked = [], False
+        for res in results:
+            tag = f" (hisob {res.get('login')})" if multi else ""
+            lbl = res.get("tp_label", "TP")
+            if res.get("ok"):
+                if res.get("is_active", True):
+                    # TP1 leg o'zi TP1 da yopiladi. TP2/TP3 leglari esa TP1 da SL->BE bo'ladi (50% yopilmaydi).
+                    if lbl != "TP1":
+                        is_split = int(res.get("split_count", 1)) > 1
+                        self.db.add_mt5_trade(
+                            res["ticket"], sym, sig.direction,
+                            res["price"], sig.sl, sig.tp1, float(res.get("tp") or sig.tp2 or sig.tp1),
+                            res["volume"], login=res.get("login"), no_partial=is_split
+                        )
+                else:
+                    untracked = True
+                lines.append(
+                    f"\n🤖 <b>AVTO {lbl}{tag}:</b> #{res['ticket']} "
+                    f"({res['volume']} Lot @ <code>{res['price']}</code> → <code>{res.get('tp', 0):.5g}</code>)"
+                )
+            else:
+                lines.append(f"\n⚠️ <b>Avto {lbl} ochilmadi{tag}:</b> {res.get('error')}")
+        if untracked:
+            lines.append("\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi.")
+        return "".join(lines)
+
     # ─── Asosiy Signal Yuborish ────────────────────────────────────────────────
     async def process_and_send_signal(self, sym, sig, state, ai_reason=None, chart_buf=None):
         if not sig:
@@ -149,6 +179,7 @@ class TradeManager:
             "sl": float(sig.sl),
             "tp1": float(sig.tp1),
             "tp2": float(sig.tp2),
+            "tp3": float(sig.tp3) if getattr(sig, "tp3", None) else 0.0,
             "lot": float(mt5_lot) if mt5_lot is not None else 0.01,
             "risk_pct": risk_pct,
         }
@@ -159,15 +190,23 @@ class TradeManager:
             default_q = str(self.cfg.get("smc", {}).get("min_quality", 75.0))
             min_q = float(self.db.get_setting("mt5_auto_quality", default_q))
             if float(sig.quality) >= min_q:
-                target_tp = float(sig.tp2 or sig.tp1)
-                # Har hisobga o'z kapitalidan lot; minimal lot riskka sig'masa o'sha
-                # hisobda savdo ochilmaydi (0.01 ga "zaxira" tushish yo'q). Takroriy
-                # kirish ham har hisobning o'z pozitsiyalari bo'yicha tekshiriladi.
-                results = self.mt5.open_trade_all_accounts(
-                    sym, sig.direction, None, sig.sl, target_tp,
-                    comment="Titan Auto", risk_perc=risk_pct, check_duplicates=True
-                )
-                auto_note = self._handle_auto_results(results, sym, sig, target_tp)
+                split_on = self.db.get_setting("mt5_tp_split", "ON") == "ON"
+                if split_on:
+                    tp_targets = [("TP1", float(sig.tp1)), ("TP2", float(sig.tp2))]
+                    if getattr(sig, "tp3", None) and float(sig.tp3) > 0:
+                        tp_targets.append(("TP3", float(sig.tp3)))
+                    results = self.mt5.open_trade_split_all_accounts(
+                        sym, sig.direction, None, sig.sl, tp_targets,
+                        comment="Titan Auto", risk_perc=risk_pct, check_duplicates=True
+                    )
+                    auto_note = self._handle_split_results(results, sym, sig)
+                else:
+                    target_tp = float(sig.tp2 or sig.tp1)
+                    results = self.mt5.open_trade_all_accounts(
+                        sym, sig.direction, None, sig.sl, target_tp,
+                        comment="Titan Auto", risk_perc=risk_pct, check_duplicates=True
+                    )
+                    auto_note = self._handle_auto_results(results, sym, sig, target_tp)
 
         uzt = datetime.now(timezone.utc) + timedelta(hours=5)
         terminal_time = sig.timestamp.strftime('%H:%M') if hasattr(sig.timestamp, 'strftime') else str(sig.timestamp)
@@ -210,7 +249,12 @@ class TradeManager:
                 {'text': "⏭ O'tkazdim", 'callback_data': f"sig_skip:{sig_hash}:{sym}"}
             ],
             [
-                {'text': f"⚡ Savdo Ochish ({lot_label})", 'callback_data': f"mt5_open:{sig_hash}"}
+                {'text': "🎯 TP1", 'callback_data': f"mt5_open_tp:{sig_hash}:1"},
+                {'text': "🎯 TP2", 'callback_data': f"mt5_open_tp:{sig_hash}:2"},
+                {'text': "🎯 TP3", 'callback_data': f"mt5_open_tp:{sig_hash}:3"},
+            ],
+            [
+                {'text': f"⚡ 3 ga bo'lib ochish ({lot_label})", 'callback_data': f"mt5_open_split:{sig_hash}"}
             ]
         ]}
 

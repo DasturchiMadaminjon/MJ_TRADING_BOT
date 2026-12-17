@@ -1,14 +1,23 @@
 import functools
 import logging
 import threading
-from collections import deque
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterator, Optional, Tuple, Dict, List
 
-from utils import lot_sizing, mt5_stats, risk_guard, spread_guard
+from utils import lot_sizing, mt5_stats, risk_guard, signal_reconcile, spread_guard
 
 logger = logging.getLogger(__name__)
+
+
+def history_window_end(now: datetime) -> datetime:
+    """`history_deals_get` uchun `date_to`: hozirdan 1 kun keyin.
+
+    Deal vaqti broker SERVER soatida (UTC dan oldinda, masalan UTC+2/+3), shuning uchun
+    `date_to = hozirgi UTC` oxirgi ~2-3 soatda yopilgan bitimlarni oynadan tashqarida
+    qoldiradi (kunlik zarar chegarasi va statistika yaqinda yopilgan zararni ko'rmaydi).
+    """
+    return now + timedelta(days=1)
 
 try:
     import MetaTrader5 as mt5
@@ -36,13 +45,6 @@ class MT5Client:
     def __init__(self, db):
         self.db = db
         self._lock = threading.RLock()
-        # Adminga yuboriladigan ogohlantirishlar (kill-switch): Telegram ularni drain_alerts() bilan oladi.
-        self._alerts = deque()
-        # Ixtiyoriy darrov bildirgich (v27.6): fn(matn) -> False bo'lmasa yuborilgan hisoblanadi.
-        self._ks_notifier = None
-        # Muvaffaqiyatli bitimdan keyin chaqiriladi: on_fill(simvol, "BUY"|"SELL", narx).
-        # Soya jurnali (utils/shadow_journal.py) haqiqiy kirish narxi va slippage ni shu yerdan oladi.
-        self.on_fill = None
         self._init_accounts_table()
 
     def _init_accounts_table(self):
@@ -275,7 +277,7 @@ class MT5Client:
 
         now = datetime.now(timezone.utc)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        deals = mt5.history_deals_get(day_start, now) or []
+        deals = mt5.history_deals_get(day_start, history_window_end(now)) or []
 
         # Depozit/yechish (BALANCE dealari) P&L ga aralashmaydi.
         # Baza = kun boshidagi balans (hozirgi balans emas).
@@ -295,205 +297,96 @@ class MT5Client:
             "limit_pct": limit_pct,
         }
         if dd_pct >= limit_pct:
-            msg = (
+            return False, (
                 f"Kunlik zarar limiti ({limit_pct}%) ga yetildi: "
                 f"<b>-{dd_pct}%</b> (${total_day_pnl:+.2f}). Yangi savdo bloklandi."
-            )
-            self._alert_once(
-                "daily", acc.get("login"), now.strftime("%Y-%m-%d"),
-                self._kill_alert("Kunlik zarar limiti", msg, acc.get("login"),
-                                 "Yangi savdo ertaga (00:00 UTC) qayta ochiladi."),
-            )
-            return False, msg, stats
+            ), stats
         return True, "OK", stats
 
-    # ─── Haftalik zarar va umumiy drawdown (kill-switch) ──────────────────────
-    def drain_alerts(self) -> List[str]:
-        """Adminga yuborilishi kerak bo'lgan ogohlantirishlarni olib, navbatni bo'shatadi."""
-        out: List[str] = []
-        while True:
-            try:
-                out.append(self._alerts.popleft())
-            except IndexError:
-                return out
-
-    def _alert_once(self, kind: str, login, period: str, text: str) -> None:
-        """Ogohlantirishni bir davr (kun yoki hafta) uchun BIR marta yuboradi / navbatga qo'yadi."""
-        key = f"mt5_alert_{kind}_{login}"
-        if self.db.get_setting(key, "") == period:
-            return
-        self.db.set_setting(key, period)
-        self._emit_alert(text)
-
     def set_kill_switch_notifier(self, fn) -> None:
-        """Kill-switch matni darrov yuboriladigan funksiya: ``fn(matn)`` (v27.6).
-
-        Funksiya ``False`` qaytarsa yoki istisno ko'tarsa matn navbatda qoladi
-        (``drain_alerts`` bilan olinadi); boshqa har qanday natija (True, None) yuborilgan
-        hisoblanadi. Chaqiriladigan bo'lmagan qiymat (None, matn) bildirgichni o'chiradi.
-        """
-        self._ks_notifier = fn if callable(fn) else None
-
-    def _emit_alert(self, text: str) -> None:
-        """Matnni bildirgichga beradi; yetkazilmasa navbatga qo'yadi (matn hech qachon yo'qolmaydi)."""
-        notifier = self._ks_notifier
-        if notifier is not None:
-            try:
-                if notifier(text) is not False:
-                    return
-            except Exception as exc:  # bildirgich xatosi savdoni to'xtatmasin
-                logger.warning("[MT5] Kill-switch bildirgichi xatosi: %s", type(exc).__name__)
-        self._alerts.append(text)
+        """Kill-switch ishga tushganda chaqiriladigan xabar beruvchi funksiya (callable(msg))."""
+        self._ks_notifier = fn
 
     def _notify_kill_switch(self, kind: str, msg: str) -> None:
-        """Kill-switch ogohlantirishini kun (haftalik uchun hafta) davomida BIR marta yuboradi (v27.6)."""
+        """Kun/hafta davomida 1 marta kill-switch ogohlantirishini yuboradi."""
         now = datetime.now(timezone.utc)
-        if kind == "weekly":
-            period = risk_guard.week_start_utc(now).strftime("%Y-%m-%d")
-        else:
-            period = now.strftime("%Y-%m-%d")
+        period = now.strftime("%Y-W%W") if kind == "weekly" else now.strftime("%Y-%m-%d")
         key = f"mt5_ks_alert_{kind}"
         try:
             if self.db.get_setting(key, "") == period:
                 return
             self.db.set_setting(key, period)
-        except Exception as exc:  # sozlamalar bazasi xatosi ogohlantirishni yashirmasin
-            logger.warning("[MT5] Kill-switch belgisi saqlanmadi: %s", type(exc).__name__)
-        self._emit_alert(f"🚨 <b>KILL-SWITCH ({str(kind).upper()}):</b>\n{msg}")
+        except Exception:
+            pass
+        notifier = getattr(self, "_ks_notifier", None)
+        if callable(notifier):
+            try:
+                notifier(f"🚨 <b>KILL-SWITCH ({kind.upper()}):</b>\n{msg}")
+            except Exception as exc:
+                logger.warning("Kill-switch xabari yuborilmadi: %s", exc)
 
-    @staticmethod
-    def _kill_alert(title: str, reason: str, login, footer: str) -> str:
-        return (
-            f"🚨 <b>KILL-SWITCH: {title}</b>\n\n{reason}\n"
-            f"🏦 Hisob: <code>{login}</code>\n\n<i>{footer}</i>"
-        )
-
-    @_synchronized
-    def risk_snapshot(self) -> Dict:
-        """Dashboard uchun: kunlik / haftalik / umumiy drawdown holati va kill-switch.
-
-        Uchala tekshiruvni (ular ham pik/latch ni yangilaydi va ogohlantirishni kun/hafta
-        davomida bir marta navbatga qo'yadi) chaqiradi, shuning uchun chegara savdo urinishini
-        kutmasdan ham sezilib, adminga darhol xabar ketadi. Hisob raqami qaytarilmaydi.
-        """
-        snap: Dict = {
-            "connected": False,
-            "kill_switch": False,
-            "blocked": [],
-            "updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        acc = self.get_account_info()
-        if not acc.get("connected"):
-            return snap
-        snap["connected"] = True
-        guards = (
-            ("daily", self.check_daily_drawdown()),
-            ("weekly", self.check_weekly_drawdown()),
-            ("total", self.check_total_drawdown()),
-        )
-        for name, (ok, _msg, st) in guards:
-            snap[name] = {
-                "ok": bool(ok),
-                "dd_pct": float(st.get("dd_pct", 0.0) or 0.0),
-                "limit_pct": float(st.get("limit_pct", 0.0) or 0.0),
-            }
-            if not ok:
-                snap["blocked"].append(name)
-        total = snap["total"]
-        total["equity"] = float(guards[2][1][2].get("equity", acc.get("equity", 0.0)) or 0.0)
-        total["peak_equity"] = float(guards[2][1][2].get("peak_equity", 0.0) or 0.0)
-        total["kill_switch"] = bool(guards[2][1][2].get("kill_switch", False))
-        snap["kill_switch"] = bool(snap["blocked"])
-        return snap
-
-    @_synchronized
     def check_weekly_drawdown(self) -> Tuple[bool, str, Dict]:
-        """Dushanbadan (00:00 UTC) beri yopiq + ochiq zarar haftalik limitdan oshmaganini tekshiradi.
-
-        Limit: mt5_weekly_dd_pct (standart 6.0, 0 = o'chiq). Deposit/yechish zarar hisoblanmaydi.
-        """
-        limit_pct = risk_guard.parse_pct(self.db.get_setting("mt5_weekly_dd_pct", "6.0"), 6.0)
+        limit_pct = risk_guard.parse_pct(
+            self.db.get_setting("mt5_weekly_dd_pct", "6.0"), 6.0
+        )
         if limit_pct <= 0:
-            return True, "OK", {"limit_pct": 0.0}
+            return True, "OK", {"limit_pct": 0.0, "total_week_pnl": 0.0, "base": 0.0}
         acc = self.get_account_info()
         if not acc.get("connected"):
             return False, "MT5 ulanmagan.", {}
 
         now = datetime.now(timezone.utc)
-        start = risk_guard.week_start_utc(now)
-        deals = mt5.history_deals_get(start, now) or []
+        week_start = (now - timedelta(days=now.weekday())).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        deals = mt5.history_deals_get(week_start, history_window_end(now)) or []
         closed_pnl = mt5_stats.realized_pnl(deals)
         floating_pnl = acc["profit"]
-        _total, base, _chg = mt5_stats.daily_pnl_pct(acc["balance"], closed_pnl, floating_pnl)
-        ok, loss_pct, why = risk_guard.weekly_loss_status(closed_pnl, floating_pnl, base, limit_pct)
+        total_week_pnl, base, _chg = mt5_stats.daily_pnl_pct(
+            acc["balance"], closed_pnl, floating_pnl
+        )
+        ok, rem, why = risk_guard.weekly_loss_check(
+            total_week_pnl, base, limit_pct, new_risk_usd=0.0
+        )
         stats = {
-            "closed_pnl": round(closed_pnl, 2),
-            "floating_pnl": round(floating_pnl, 2),
+            "total_week_pnl": round(total_week_pnl, 2),
             "base": round(base, 2),
-            "dd_pct": round(loss_pct, 2),
+            "remaining": round(rem, 2),
             "limit_pct": limit_pct,
-            "week_start": start.strftime("%Y-%m-%d"),
         }
         if not ok:
-            self._alert_once(
-                "weekly", acc["login"], start.strftime("%Y-%m-%d"),
-                self._kill_alert("Haftalik zarar limiti", why, acc["login"],
-                                 "Yangi savdo keyingi dushanba 00:00 UTC (Toshkentda 05:00) da qayta ochiladi."),
-            )
+            self._notify_kill_switch("weekly", why)
         return ok, why, stats
 
-    @_synchronized
     def check_total_drawdown(self) -> Tuple[bool, str, Dict]:
-        """Pik equity dan umumiy drawdown kill-switch (har hisob uchun alohida).
-
-        Pik (mt5_peak_equity_<login>) faqat oshganda yangilanadi. Limit (mt5_total_dd_pct,
-        standart 12.0, 0 = o'chiq) ga yetilsa kill-switch yoqiladi (mt5_kill_switch_<login>)
-        va equity tiklansa ham yoniq qoladi: o'chirish uchun
-        ``python scripts/risk_guard_settings.py kill_reset`` (pik qayta boshlanadi).
-        """
-        limit_pct = risk_guard.parse_pct(self.db.get_setting("mt5_total_dd_pct", "12.0"), 12.0)
+        limit_pct = risk_guard.parse_pct(
+            self.db.get_setting("mt5_total_dd_pct", "12.0"), 12.0
+        )
         if limit_pct <= 0:
-            return True, "OK", {"limit_pct": 0.0}
+            return True, "OK", {"limit_pct": 0.0, "dd_pct": 0.0}
         acc = self.get_account_info()
         if not acc.get("connected"):
             return False, "MT5 ulanmagan.", {}
 
-        login = acc["login"]
-        peak_key = f"mt5_peak_equity_{login}"
-        latch_key = f"mt5_kill_switch_{login}"
-        stored_peak = risk_guard.parse_pct(self.db.get_setting(peak_key, "0"), 0.0)
-        ok, dd_pct, new_peak, why = risk_guard.total_drawdown_status(
-            acc["equity"], stored_peak, limit_pct
-        )
-        if new_peak > stored_peak + 1e-9:
-            self.db.set_setting(peak_key, f"{new_peak:.2f}")
-        latched = self.db.get_setting(latch_key, "") == "1"
-        stats = {
-            "equity": round(acc["equity"], 2),
-            "peak_equity": round(new_peak, 2),
-            "dd_pct": round(dd_pct, 2),
-            "limit_pct": limit_pct,
-            "kill_switch": latched or not ok,
-        }
-        reset_hint = "Tiklash: python scripts/risk_guard_settings.py kill_reset"
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        equity = float(acc.get("equity") or acc.get("balance") or 0.0)
+        login_tag = str(acc.get("login") or "default")
+        peak_key = f"mt5_peak_equity_{login_tag}"
+        try:
+            saved_peak = float(self.db.get_setting(peak_key, "0") or 0.0)
+        except (TypeError, ValueError):
+            saved_peak = 0.0
+        peak = max(saved_peak, equity)
+        if peak > saved_peak:
+            try:
+                self.db.set_setting(peak_key, f"{peak:.2f}")
+            except Exception:
+                pass
+
+        ok, dd_pct, why = risk_guard.total_drawdown_check(peak, equity, limit_pct)
+        stats = {"peak_equity": round(peak, 2), "equity": round(equity, 2), "dd_pct": dd_pct, "limit_pct": limit_pct}
         if not ok:
-            if not latched:
-                self.db.set_setting(latch_key, "1")
-            self._alert_once(
-                "total", login, today, self._kill_alert("Umumiy drawdown", why, login, reset_hint)
-            )
-            return False, f"{why} {reset_hint}", stats
-        if latched:
-            msg = (
-                f"Umumiy drawdown kill-switch yoniq (pikdan -{dd_pct:.1f}%). "
-                f"Tiklash uchun: python scripts/risk_guard_settings.py kill_reset"
-            )
-            self._alert_once(
-                "total", login, today, self._kill_alert("Umumiy drawdown", msg, login, reset_hint)
-            )
-            return False, msg, stats
-        return True, "OK", stats
+            self._notify_kill_switch("total", why)
+        return ok, why, stats
 
     # ─── Lot Hisoblash (Real Balance / Equity) ────────────────────────────────
     @staticmethod
@@ -591,14 +484,6 @@ class MT5Client:
         if lot is None and not risk_perc:
             return {"ok": False, "error": "Lot ham, risk foizi ham berilmagan."}
 
-        # Kitob qoidasi: Stop-Loss HAR DOIM qo'yiladi (SNB 2015 misoli). SL yo'q = savdo yo'q.
-        try:
-            sl_ok = float(sl) > 0 and float(sl) == float(sl) and float(sl) != float("inf")
-        except (TypeError, ValueError):
-            sl_ok = False
-        if not sl_ok:
-            return {"ok": False, "error": "Stop-Loss majburiy: SL siz savdo ochilmaydi (kitob qoidasi)."}
-
         ok, msg = self.ensure_connected()
         if not ok:
             return {"ok": False, "error": msg}
@@ -606,9 +491,11 @@ class MT5Client:
         dd_ok, dd_msg, dd_stats = self.check_daily_drawdown()
         if not dd_ok:
             return {"ok": False, "error": dd_msg}
+
         wk_ok, wk_msg, wk_stats = self.check_weekly_drawdown()
         if not wk_ok:
             return {"ok": False, "error": wk_msg}
+
         tot_ok, tot_msg, _tot_stats = self.check_total_drawdown()
         if not tot_ok:
             return {"ok": False, "error": tot_msg}
@@ -700,17 +587,16 @@ class MT5Client:
             )
             if not budget_ok:
                 return {"ok": False, "error": f"{why} Savdo bloklandi."}
-            # Haftalik zarar byudjeti (kunlik bilan bir xil mantiq): shu hafta zarari + shu
-            # savdo SL ga yetsa haftalik limitdan oshmasin (limit 0 yoki ma'lumot yo'q = o'chiq).
-            wk_limit = float(wk_stats.get("limit_pct", 0.0) or 0.0)
-            wk_pnl = float(wk_stats.get("closed_pnl", 0.0)) + float(
-                wk_stats.get("floating_pnl", 0.0)
-            )
-            wk_budget_ok, _wk_left, wk_why = risk_guard.week_budget_check(
-                wk_pnl, float(wk_stats.get("base", 0.0)), wk_limit, risk_usd
-            )
-            if not wk_budget_ok:
-                return {"ok": False, "error": f"{wk_why} Savdo bloklandi."}
+            if float(wk_stats.get("limit_pct", 0.0)) > 0:
+                wk_budget_ok, _wk_rem, wk_why = risk_guard.weekly_loss_check(
+                    float(wk_stats.get("total_week_pnl", 0.0)),
+                    float(wk_stats.get("base", 0.0)),
+                    float(wk_stats.get("limit_pct", 0.0)),
+                    new_risk_usd=risk_usd,
+                )
+                if not wk_budget_ok:
+                    self._notify_kill_switch("weekly", wk_why)
+                    return {"ok": False, "error": f"{wk_why} Savdo bloklandi."}
 
         # Umumiy ochiq risk: hamma pozitsiya SL ga yetsa ham hisob xavfsiz qolsin.
         max_open_pct = risk_guard.parse_pct(
@@ -755,19 +641,12 @@ class MT5Client:
         if res.retcode != mt5.TRADE_RETCODE_DONE:
             return {"ok": False, "error": f"MT5 rad etdi ({res.retcode}): {res.comment}"}
 
-        fill_price = float(res.price or price)
-        if self.on_fill is not None:
-            try:
-                self.on_fill(mt5_sym, "BUY" if is_buy else "SELL", fill_price)
-            except Exception as exc:  # jurnal xatosi savdoni buzmasligi kerak
-                logger.warning("[MT5] on_fill ilgagi xatosi: %s", type(exc).__name__)
-
         return {
             "ok": True,
             "ticket": int(res.order),
             "symbol": mt5_sym,
             "volume": vol,
-            "price": fill_price,
+            "price": float(res.price or price),
             "sl": req["sl"],
             "tp": req["tp"],
         }
@@ -901,43 +780,22 @@ class MT5Client:
 
     # ─── Auto-Breakeven & TP1 50% Partial Close ───────────────────────────────
     @_synchronized
-    def connected_login(self) -> Optional[int]:
-        """Hozir MT5 ga ulangan hisob raqami; ulanmagan yoki noma'lum bo'lsa None."""
-        if not MT5_AVAILABLE:
-            return None
-        try:
-            info = mt5.account_info()
-        except Exception:
-            return None
-        raw = getattr(info, "login", None) if info is not None else None
-        try:
-            return int(raw) if raw else None
-        except (TypeError, ValueError):
-            return None
-
-    @_synchronized
     def process_breakeven_and_partial(self) -> List[str]:
-        """Ulangan hisobning kuzatuvdagi bitimlari uchun Auto-BU va TP1 da 50% yopish.
-
-        Boshqa hisobning bitimlariga tegilmaydi: ular o'sha hisobga qaytilganda qayta ishlanadi
-        (aks holda hisob almashganda ular "yopilgan" deb kuzatuvdan o'chib ketardi).
-        """
         events = []
         ok, _ = self.ensure_connected()
         if not ok:
             return events
 
-        tracked = self.db.get_active_mt5_trades(login=self.connected_login())
+        tracked = self.db.get_active_mt5_trades()
         if not tracked:
             return events
 
         open_map = {int(p.ticket): p for p in (mt5.positions_get() or [])}
         for tr in tracked:
             ticket = int(tr["ticket"])
-            row_login = tr["login"]
             p = open_map.get(ticket)
             if p is None:
-                self.db.delete_mt5_trade(ticket, login=row_login)
+                self.db.delete_mt5_trade(ticket)
                 continue
 
             if tr["tp1_done"]:
@@ -964,7 +822,7 @@ class MT5Client:
                     partial_msg = f"50% ({half_vol} Lot) yopildi" if c_ok else c_msg
 
                 bu_ok, bu_msg = self.modify_sl_tp(ticket, sl=entry)
-                self.db.mark_mt5_tp1_done(ticket, login=row_login)
+                self.db.mark_mt5_tp1_done(ticket)
                 events.append(
                     f"🛡 <b>Auto-Breakeven & Partial Close</b>\n"
                     f"#{ticket} <b>{p.symbol}</b> TP1 (<code>{tp1}</code>) ga yetdi!\n"
@@ -996,7 +854,8 @@ class MT5Client:
 
     @_synchronized
     def close_positions_by_magic(self, magic: int) -> tuple:
-        if not self.ensure_connected():
+        ok, _ = self.ensure_connected()
+        if not ok:
             return False, "MT5 ulanmagan"
         positions = self.get_positions_by_magic(magic)
         if not positions:
@@ -1015,12 +874,12 @@ class MT5Client:
 
     @_synchronized
     def get_deals_summary_by_magic(self, magic: int, days: int = 7) -> dict:
-        if not self.ensure_connected():
+        ok, _ = self.ensure_connected()  # (bool, str) tuple: `not tuple` har doim False edi
+        if not ok:
             return {"connected": False, "trades": 0, "wins": 0, "profit": 0.0}
-        from datetime import datetime, timedelta, timezone
         now = datetime.now(timezone.utc)
         frm = now - timedelta(days=days)
-        deals = mt5.history_deals_get(frm, now) or []
+        deals = mt5.history_deals_get(frm, history_window_end(now)) or []
         trades = 0
         wins = 0
         profit = 0.0
@@ -1032,6 +891,43 @@ class MT5Client:
                 if p_val > 0:
                     wins += 1
         return {"connected": True, "trades": trades, "wins": wins, "profit": round(profit, 2)}
+
+    @_synchronized
+    def get_closed_positions(self, days: int = 4) -> Optional[list]:
+        """So'nggi `days` kunda TO'LIQ yopilgan pozitsiyalar (signal_reconcile.ClosedPosition).
+
+        Qo'lda ochilgan/yopilgan va SL qo'lda o'zgartirilgan bitimlar ham kiradi — signal
+        natijasini asl SL/TP emas, haqiqiy MT5 natijasi bo'yicha yopish uchun.
+        MT5 ulanmagan bo'lsa None qaytadi. Vaqtlar — broker server vaqti (qarang:
+        get_server_utc_offset).
+        """
+        ok, _ = self.ensure_connected()
+        if not ok:
+            return None
+        now = datetime.now(timezone.utc)
+        # date_to kelajakka uzaytiriladi: deal vaqti broker SERVER soatida (UTC dan oldinda),
+        # `date_to=now` bilan oxirgi ~2 soatdagi yopilishlar oynadan tashqarida qolardi.
+        deals = mt5.history_deals_get(
+            now - timedelta(days=int(days)), history_window_end(now)) or []
+        open_ids = {int(p.ticket) for p in (mt5.positions_get() or [])}
+        return signal_reconcile.build_closed_positions(deals, open_position_ids=open_ids)
+
+    @_synchronized
+    def get_server_utc_offset(self, symbol: str) -> Optional[int]:
+        """Broker server vaqtining UTC dan farqi (soniya) yoki None (aniqlab bo'lmadi).
+
+        Yangi tick vaqti bo'yicha taxmin qilinadi; bozor yopiq (tick eski) bo'lsa None.
+        """
+        import time as _time
+
+        ok, _ = self.ensure_connected()
+        if not ok:
+            return None
+        mt5_sym = self.resolve_symbol(symbol)
+        tick = mt5.symbol_info_tick(mt5_sym) if mt5_sym else None
+        if tick is None or not getattr(tick, "time", 0):
+            return None
+        return signal_reconcile.estimate_server_offset(float(tick.time), _time.time())
 
 
     # ═══════════════════════════════════════════════════════════════
@@ -1266,7 +1162,7 @@ class MT5Client:
             today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
             week_start = now_utc - timedelta(days=7)
 
-            deals = mt5.history_deals_get(frm_utc, now_utc) or []
+            deals = mt5.history_deals_get(frm_utc, history_window_end(now_utc)) or []
 
             # Bitimlar pozitsiya bo'yicha (qisman yopish = 1 bitim); depozit/yechish kirmaydi
             open_ids = {p["ticket"] for p in positions}

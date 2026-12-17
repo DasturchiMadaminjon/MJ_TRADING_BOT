@@ -1,0 +1,370 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 109a99a..9f57bc7 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -20,7 +20,7 @@ Titan V27.2 modulli va asinxron arxitekturaga ega bo'lib, Python 3.9+ va `asynci
+ - **`utils/outcome.py`**: Virtual signal natijasi (sof funksiyalar). `bars_since`, `bars_needed`, `evaluate_outcome`: signal vaqtidan keyingi shamlarning high/low i; bir shamda SL va TP1 ikkalasi tegsa `LOSS (SL)`.
+ - **`utils/launcher_path.py`**: Mijoz ilovasi (`mj_trading_client.py`) "Botni ishga tushirish" tugmasi uchun ishga tushirgich (`bot.bat`, `bot_bat.bat`, `bot_start.bat`) qidiruvi: ilova papkasi va joriy papka, 2 daraja yuqoriga; topilmasa qidirilgan papkalar ro'yxati ko'rsatiladi.
+ - **`utils/admin_errors.py`**: Admin panel (`mj_trading_admin.py`) uchun HTTP xatolarini tushunarli xabarga aylantiradi (`explain_http_error`). Portlar: litsenziya serveri `license_server.py` — **8090** (FastAPI, `/admin/*`), botning dashboardi — **8080** (Flask, `/admin/*` YO'Q). Panelning «Server / Domen» maydoni 8090 (yoki ommaviy domen) bo'lishi kerak.
+-- **Yahoo yuklash (`utils/exchange.py::_fetch_sync`)**: butun bot bo'yicha bir vaqtda <= 2 ta Yahoo so'rovi (`YAHOO_MAX_CONCURRENT`), 4 urinish va o'sib boruvchi pauza (1/3/6 s + tasodifiy qo'shimcha, qulfdan tashqarida). Yahoo cheklaganda tasodifiy tickerlar "no price data found" bilan yiqilardi; oxirgi sabab warning logida ko'rinadi. Monitor narx ololmasa signal PENDING qoladi va `[MONITOR] ... narx olinmadi` yoziladi.
++- **Yahoo yuklash (`utils/exchange.py::_fetch_sync`)**: butun bot bo'yicha bir vaqtda <= 2 ta Yahoo so'rovi (`YAHOO_MAX_CONCURRENT`), 4 urinish va o'sib boruvchi pauza (1/3/6 s + tasodifiy qo'shimcha, qulfdan tashqarida). Yahoo cheklaganda tasodifiy tickerlar "no price data found" bilan yiqilardi; oxirgi sabab warning logida ko'rinadi. Monitor narx ololmasa signal PENDING qoladi va `[MONITOR] ... narx olinmadi` yoziladi. Soatlik (1h/4h) so'rov davri kerakli shamlar soniga moslanadi (`period_for`: 30/90/180/365/730 kun, yetmasa `next_period` bilan kattalashadi; `PERIOD_DAYS` yuqori chegara), so'rov timeout'i `YAHOO_TIMEOUT_SEC` = 20 s: 730d so'rovi sekin tarmoqda 10 s'dan oshib "no price data found" berardi.
+ - **`utils/signal_reconcile.py`**: MT5 deal tarixidan signal natijasi (sof funksiyalar). `build_closed_positions`, `match_signal` (symbol + yo'nalish + vaqt oynasi + kirish narxi yaqinligi, bitta pozitsiya bitta signalga), `classify` (`WIN/LOSS/BE (MT5)` + haqiqiy yopilish narxidan R), `estimate_server_offset` (broker server vaqti), `result_icon`.
+ - **`utils/risk_guard.py`**: MT5 qo'shimcha risk to'siqlari (sof funksiyalar): `day_budget_check` (kunlik byudjet), `total_risk_check` + `open_risk_total` (umumiy ochiq risk), `parse_pct`. `MT5Client.open_trade` chaqiradi.
+ - **`utils/risk_settings.py`** va **`scripts/risk_guard_settings.py`**: risk sozlamalarini tekshirib ko'rish/o'zgartirish (`daily_dd`, `max_risk`, `open_risk`, `precheck`).
+@@ -105,6 +105,7 @@ Har bir yangi funksiya quyidagi qatlamlar orqali o'tadi:
+ | 2026-12-17 | Signal natijasi MT5 dan: qo'lda o'zgartirilgan SL bilan yopilgan bitim endi PENDING qolmaydi (`utils/signal_reconcile.py`, `signals.mt5_ticket`), statistika oynasida kutilayotgan signallar soni, "Bugungi signallar" belgilari `WIN (TP1)/LOSS (SL)` uchun ham to'g'ri. | Claude |
+ | 2026-12-17 | MT5 tarix oynasi: `history_window_end()` — barcha `history_deals_get` chaqiruvlarida `date_to` hozirdan 1 kun keyin (broker server soati UTC dan oldinda; kunlik/haftalik zarar chegarasi va statistika oxirgi ~2 soatdagi yopilgan bitimni ko'rmasdi). `get_deals_summary_by_magic` va `close_positions_by_magic` da ulanmagan MT5 tekshiruvi (tuple har doim "haqiqiy" edi). | Claude |
+ | 2026-12-17 | Yahoo so'rovlariga umumiy cheklov (<= 2 bir vaqtda), sabrli qayta urinish (1/3/6 s) va aniq xato sababi logda; monitorda "narx olinmadi" ogohlantirishi. | Claude |
++| 2026-12-17 | Yahoo soatlik so'rovi kerakli shamlarga moslandi (30-730 kun), timeout 20 s: 730d so'rovi sekin tarmoqda timeout berardi. | Claude |
+ | 2026-12-17 | Admin panel: noto'g'ri portga (8080) ulanganda xom HTML o'rniga sababi va to'g'ri port (8090) aytiladi (`utils/admin_errors.py`). | Claude |
+ | 2026-12-17 | Mijoz ilovasi: "bot.bat topilmadi" — qidiruv ilova papkasidan va 3 ta nom bilan (`utils/launcher_path.py`), xatoda qidirilgan papkalar ko'rsatiladi. | Claude |
+ | 2026-12-10 | O'rnatishni tekshirish: `scripts/check_install.py`. C to'lqini `utils/spread_guard.py` ga tayanadi (u faqat `titan_signal_fix.zip` da): shu zip o'rnatilmasa bot `ImportError` bilan ishga tushmaydi. Skript yetishmayotgan/eski fayllarni zip nomi bilan ko'rsatadi. | Claude |
+diff --git a/PATCH_NOTES.md b/PATCH_NOTES.md
+index c64b77e..8815d9e 100644
+--- a/PATCH_NOTES.md
++++ b/PATCH_NOTES.md
+@@ -35,6 +35,14 @@ va 0.5-1.5 s dan keyin darhol qayta urinish. `utils/exchange.py`: umumiy qulf (<
+ monitor narx ololmasa `[MONITOR] <symbol>: narx olinmadi` ogohlantirishi. Sabab Yahoo tomonida
+ cheklov ekanligi sandboxda sinab bo'lmaydi (Yahoo yopiq) — natijani konsolda kuzating.
+ 
++**Yahoo timeout (sabab aniqlandi).** `yf_diag.py` natijasi (foydalanuvchi mashinasi, yfinance 1.2.0):
++1h uchun `730d` ~478 KB (17 ming qator) 10 s standart timeout'ga sig'may uzilgan
++(`curl: (28) Operation timed out`), 730d: 1/3-2/3 muvaffaqiyat; 365d, 90d, 30d: 3/3. yfinance buni
++"possibly delisted; no price data found" deb ko'rsatadi. `utils/exchange.py`: `period_for()` soatlik
++(1h/4h) so'rovni kerakli shamlarga yetadigan eng kichik davr (30/90/180/365/730 kun) bilan
++boshlaydi, sham yetmasa `next_period()` bilan kattalashtiradi; `YAHOO_TIMEOUT_SEC = 20`.
++`PERIOD_DAYS` o'zgarmadi (u endi yuqori chegara). 15m va boshqa timeframe'lar avvalgidek.
++
+ **Admin panel 404.** Panel `http://127.0.0.1:8080` ga ulangan edi: bu botning dashboardi, unda
+ `/admin/*` yo'laklari yo'q. Litsenziya serveri (`license_server.py`) **8090** da ishlaydi. Panelda
+ «Server / Domen» = `http://127.0.0.1:8090`. Endi panel 404/403/5xx da xom HTML emas, sababini
+diff --git a/tests/test_exchange_period.py b/tests/test_exchange_period.py
+new file mode 100644
+index 0000000..f04ac2f
+--- /dev/null
++++ b/tests/test_exchange_period.py
+@@ -0,0 +1,187 @@
++"""utils/exchange: soatlik (1h/4h) so'rov hajmini kerakli shamlar soniga moslash.
++
++Muammo (foydalanuvchi diagnostikasi, yfinance 1.2.0): 1h uchun period=730d ~478 KB, 17 ming
++qator; sekin tarmoqda 10 soniyalik standart timeout'dan oshib, yfinance buni
++"possibly delisted; no price data found" deb ko'rsatadi (730d: 1/3-2/3 muvaffaqiyat;
++365d, 90d va 30d: 3/3). Bot esa bir necha yuz sham ishlatadi.
++"""
++
++import asyncio
++import logging
++from unittest.mock import patch
++
++import pandas as pd
++import pytest
++
++from utils import exchange as ex
++from utils.exchange import ExchangeClient
++
++
++def hourly_df(rows: int) -> pd.DataFrame:
++    """Uzluksiz soatlik sham jadvali (kichik harfli ustunlar, UTC indeks)."""
++    idx = pd.date_range(end=pd.Timestamp("2026-12-17 12:00", tz="UTC"), periods=rows, freq="h")
++    return pd.DataFrame(
++        {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 10.0}, index=idx
++    )
++
++
++def client() -> ExchangeClient:
++    return ExchangeClient({"exchange": {"cache_ttl_sec": 0}})
++
++
++def run_download(c, symbol, timeframe, limit, fake):
++    with patch("utils.exchange._fetch_sync", side_effect=fake):
++        return asyncio.run(c._download(symbol, timeframe, limit))
++
++
++# ── period_for ───────────────────────────────────────────────────────────────
++
++@pytest.mark.parametrize(
++    "timeframe, bars, expected",
++    [
++        ("1h", 150, "30d"),      # watcher: 100 + 50
++        ("4h", 930, "90d"),      # HTF: (200 + 20) * 4 + 50
++        ("1h", 3000, "365d"),
++        ("1h", 100_000, "730d"),  # chegara: Yahoo 1h uchun 730 kundan oshirmaydi
++        ("4h", 100_000, "730d"),
++    ],
++)
++def test_period_for_hourly_is_sized_to_bars(timeframe, bars, expected):
++    assert ex.period_for(timeframe, bars) == expected
++
++
++@pytest.mark.parametrize(
++    "timeframe, expected",
++    [("15m", "60d"), ("5m", "60d"), ("1m", "7d"), ("1d", "max"), ("zzz", "8d")],
++)
++def test_period_for_other_timeframes_keep_configured_period(timeframe, expected):
++    assert ex.period_for(timeframe, 150) == expected
++
++
++def test_period_for_never_exceeds_ceiling_and_is_monotonic():
++    ceiling = int(ex.PERIOD_DAYS["1h"].rstrip("d"))
++    previous = 0
++    for bars in range(1, 40_000, 97):
++        days = int(ex.period_for("1h", bars).rstrip("d"))
++        assert days <= ceiling
++        assert days >= previous
++        previous = days
++
++
++def test_period_for_covers_needed_bars_for_slowest_supported_market():
++    """Haftasiga >= 100 soatlik sham bo'lgan bozor (forex, oltin, kripto) uchun yetarli."""
++    for bars in (150, 500, 930, 2000, 5000):
++        days = int(ex.period_for("1h", bars).rstrip("d"))
++        assert days / 7 * ex.HOURLY_BARS_PER_WEEK_MIN >= bars
++
++
++# ── next_period ──────────────────────────────────────────────────────────────
++
++def test_next_period_climbs_one_step_and_stops_at_ceiling():
++    assert ex.next_period("1h", "30d") == "90d"
++    assert ex.next_period("1h", "365d") == "730d"
++    assert ex.next_period("1h", "730d") is None
++    assert ex.next_period("4h", "90d") == "180d"
++
++
++def test_next_period_is_none_for_unsized_timeframes():
++    assert ex.next_period("15m", "60d") is None
++    assert ex.next_period("1d", "max") is None
++
++
++# ── _fetch_sync: timeout ─────────────────────────────────────────────────────
++
++def test_fetch_sync_passes_a_longer_timeout_to_yfinance():
++    seen = {}
++
++    class FakeTicker:
++        def __init__(self, ticker):
++            pass
++
++        def history(self, **kw):
++            seen.update(kw)
++            return hourly_df(10).rename(columns=str.title)
++
++    with patch.object(ex.yf, "Ticker", FakeTicker):
++        assert ex._fetch_sync("GBPUSD=X", "1h", "90d", 10) is not None
++
++    assert ex.YAHOO_TIMEOUT_SEC > 10, "standart 10 s sekin tarmoqda yetmaydi"
++    assert seen["timeout"] == ex.YAHOO_TIMEOUT_SEC
++    assert seen["period"] == "90d" and seen["interval"] == "1h"
++
++
++def test_final_warning_mentions_timeout_as_a_possible_cause(caplog):
++    class EmptyTicker:
++        def __init__(self, ticker):
++            pass
++
++        def history(self, **kw):
++            return pd.DataFrame()
++
++    with patch.object(ex.yf, "Ticker", EmptyTicker), patch("time.sleep"), caplog.at_level(
++        logging.WARNING, logger="utils.exchange"
++    ):
++        assert ex._fetch_sync("USDCHF=X", "1h", "90d", 10) is None
++
++    text = " ".join(r.getMessage() for r in caplog.records)
++    assert "bo'sh javob" in text and "timeout" in text.lower()
++
++
++# ── _download: davr tanlash va ko'tarish ─────────────────────────────────────
++
++def test_download_requests_sized_period_for_hourly_timeframes():
++    periods = []
++
++    def fake(ticker, interval, period, limit):
++        periods.append((interval, period))
++        return hourly_df(1500)
++
++    c = client()
++    assert run_download(c, "GBP/USD", "1h", 100, fake) is not None
++    assert run_download(c, "GBP/USD", "4h", 220, fake) is not None
++    assert periods == [("1h", "30d"), ("1h", "90d")]
++
++
++def test_download_keeps_configured_period_for_15m():
++    periods = []
++
++    def fake(ticker, interval, period, limit):
++        periods.append(period)
++        return hourly_df(500)
++
++    assert run_download(client(), "XAU/USD", "15m", 100, fake) is not None
++    assert periods == ["60d"]
++
++
++def test_download_escalates_period_when_too_few_bars_returned():
++    periods = []
++
++    def fake(ticker, interval, period, limit):
++        periods.append(period)
++        return hourly_df(40 if period == "30d" else 300)
++
++    df = run_download(client(), "AAPL", "1h", 100, fake)
++    assert periods == ["30d", "90d"]
++    assert df is not None and len(df) == 100
++
++
++def test_download_escalation_stops_at_ceiling():
++    periods = []
++
++    def fake(ticker, interval, period, limit):
++        periods.append(period)
++        return hourly_df(40)
++
++    assert run_download(client(), "AAPL", "1h", 100, fake) is None
++    assert periods == ["30d", "90d", "180d", "365d", "730d"]
++
++
++def test_download_does_not_escalate_on_network_failure():
++    periods = []
++
++    def fake(ticker, interval, period, limit):
++        periods.append(period)
++        return None
++
++    assert run_download(client(), "GBP/USD", "1h", 100, fake) is None
++    assert periods == ["30d"], "tarmoq xatosida katta so'rov yordam bermaydi"
+diff --git a/utils/exchange.py b/utils/exchange.py
+index 02083db..d97d168 100644
+--- a/utils/exchange.py
++++ b/utils/exchange.py
+@@ -22,6 +22,7 @@ Symbol xaritasi (settings.yaml → Yahoo Finance ticker):
+ 
+ import asyncio
+ import logging
++import math
+ import random
+ import threading
+ import time
+@@ -101,6 +102,38 @@ def _to_yahoo(symbol: str) -> str:
+     return ticker
+ 
+ 
++def _days(period: str) -> int:
++    """'730d' -> 730."""
++    return int(period.rstrip("d"))
++
++
++def period_for(timeframe: str, bars_needed: int) -> str:
++    """Soatlik timeframe uchun kerakli shamlarga yetadigan eng kichik davr (PERIOD_DAYS gacha).
++
++    Boshqa timeframe'lar uchun PERIOD_DAYS dagi qiymat o'zgarmaydi.
++    """
++    ceiling = PERIOD_DAYS.get(timeframe, "8d")
++    if timeframe not in SIZED_TIMEFRAMES:
++        return ceiling
++    max_days = _days(ceiling)
++    estimate = math.ceil(bars_needed / HOURLY_BARS_PER_WEEK_MIN * 7 * 1.25) + 5
++    for days in PERIOD_LADDER_DAYS:
++        if days >= estimate:
++            return f"{min(days, max_days)}d"
++    return ceiling
++
++
++def next_period(timeframe: str, current: str) -> Optional[str]:
++    """Davr yetmasa, keyingi kattaroq qadam (PERIOD_DAYS gacha); chegarada None."""
++    if timeframe not in SIZED_TIMEFRAMES:
++        return None
++    max_days = _days(PERIOD_DAYS[timeframe])
++    for days in PERIOD_LADDER_DAYS:
++        if _days(current) < days <= max_days:
++            return f"{days}d"
++    return None
++
++
+ # Yahoo ga bir vaqtda ketadigan so'rovlar soni (skaner, monitor, alert tsikllari umumiy).
+ # Cheklanmasa Yahoo so'rovlarni to'xtatadi: yfinance "possibly delisted; no price data
+ # found" deb bo'sh javob qaytaradi va tasodifiy tickerlar yiqiladi.
+@@ -110,6 +143,16 @@ _yahoo_gate = threading.BoundedSemaphore(YAHOO_MAX_CONCURRENT)
+ # Urinishlar orasidagi pauza (soniya): 1 + 3 = 4 urinish; har pauzaga <=30% tasodifiy qo'shimcha.
+ RETRY_DELAYS_SEC = (1.0, 3.0, 6.0)
+ 
++# yfinance standart timeout'i 10 s. Sekin tarmoqda katta (730d ~ 478 KB) soatlik so'rov shunga
++# sig'masdan uziladi va yfinance buni "possibly delisted; no price data found" deb ko'rsatadi.
++YAHOO_TIMEOUT_SEC = 20
++
++# Soatlik (1h, 4h) so'rovni kerakli shamlar soniga moslash. Haftasiga eng kam shamlar soni
++# (forex ~120, oltin ~115, kripto 168): shundan kam bo'lgan bozorda davr avtomatik kattalashadi.
++SIZED_TIMEFRAMES = ("1h", "4h")
++HOURLY_BARS_PER_WEEK_MIN = 100
++PERIOD_LADDER_DAYS = (30, 90, 180, 365, 730)
++
+ 
+ def _fetch_sync(ticker: str, interval: str, period: str, limit: int) -> Optional[pd.DataFrame]:
+     """Sinxron yfinance chaqiruvi: umumiy qulf (bir vaqtda <= 2 so'rov) va o'sib boruvchi
+@@ -122,7 +165,10 @@ def _fetch_sync(ticker: str, interval: str, period: str, limit: int) -> Optional
+         try:
+             with _yahoo_gate:
+                 tk = yf.Ticker(ticker)
+-                df = tk.history(period=period, interval=interval, auto_adjust=True)
++                df = tk.history(
++                    period=period, interval=interval, auto_adjust=True,
++                    timeout=YAHOO_TIMEOUT_SEC,
++                )
+ 
+             if df is not None and not df.empty:
+                 # Ustun nomlarini kichik harfga o'girish
+@@ -156,7 +202,8 @@ def _fetch_sync(ticker: str, interval: str, period: str, limit: int) -> Optional
+ 
+     logger.warning(
+         f"yfinance: {ticker} ({interval}, {period}) uchun {attempts} ta urinishdan keyin "
+-        f"ham ma'lumot olib bo'lmadi (oxirgi sabab: {reason})."
++        f"ham ma'lumot olib bo'lmadi (oxirgi sabab: {reason}). yfinance timeout yoki "
++        f"tarmoq xatosini ham shunday ko'rsatadi."
+     )
+     return None
+ 
+@@ -287,21 +334,34 @@ class ExchangeClient:
+             fetch_limit = limit + 50
+             fetch_tf = yf_interval
+ 
+-        period = PERIOD_DAYS.get(timeframe, "8d")
++        # Soatlik so'rov kerakli shamlarga yetadigan eng kichik davr bilan boshlanadi
++        # (730d ~ 478 KB, sekin tarmoqda timeout beradi); sham yetmasa davr kattalashadi.
++        period = period_for(timeframe, fetch_limit)
+ 
+         try:
+             loop = asyncio.get_running_loop()
+-            df = await loop.run_in_executor(
+-                None, _fetch_sync, ticker, fetch_tf, period, fetch_limit
+-            )
+-
+-            if df is None:
+-                logger.debug(f"[EXCHANGE] {symbol} ({ticker}): ma'lumot yo'q.")
+-                return None
+-
+-            # 4h resample
+-            if need_resample:
+-                df = _resample_4h(df)
++            while True:
++                df = await loop.run_in_executor(
++                    None, _fetch_sync, ticker, fetch_tf, period, fetch_limit
++                )
++
++                if df is None:
++                    logger.debug(f"[EXCHANGE] {symbol} ({ticker}): ma'lumot yo'q.")
++                    return None
++
++                # 4h resample
++                if need_resample:
++                    df = _resample_4h(df)
++
++                bigger = next_period(timeframe, period)
++                if len(df) < limit and bigger is not None:
++                    logger.debug(
++                        f"[EXCHANGE] {symbol}: {period} da {len(df)} < {limit} sham, "
++                        f"{bigger} bilan qayta so'raladi."
++                    )
++                    period = bigger
++                    continue
++                break
+ 
+             if len(df) < 50:
+                 logger.debug(f"[EXCHANGE] {symbol}: yetarli sham yo'q ({len(df)} < 50)")

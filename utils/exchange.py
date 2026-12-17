@@ -22,6 +22,9 @@ Symbol xaritasi (settings.yaml → Yahoo Finance ticker):
 
 import asyncio
 import logging
+import math
+import random
+import threading
 import time
 import pandas as pd
 import yfinance as yf
@@ -99,43 +102,109 @@ def _to_yahoo(symbol: str) -> str:
     return ticker
 
 
+def _days(period: str) -> int:
+    """'730d' -> 730."""
+    return int(period.rstrip("d"))
+
+
+def period_for(timeframe: str, bars_needed: int) -> str:
+    """Soatlik timeframe uchun kerakli shamlarga yetadigan eng kichik davr (PERIOD_DAYS gacha).
+
+    Boshqa timeframe'lar uchun PERIOD_DAYS dagi qiymat o'zgarmaydi.
+    """
+    ceiling = PERIOD_DAYS.get(timeframe, "8d")
+    if timeframe not in SIZED_TIMEFRAMES:
+        return ceiling
+    max_days = _days(ceiling)
+    estimate = math.ceil(bars_needed / HOURLY_BARS_PER_WEEK_MIN * 7 * 1.25) + 5
+    for days in PERIOD_LADDER_DAYS:
+        if days >= estimate:
+            return f"{min(days, max_days)}d"
+    return ceiling
+
+
+def next_period(timeframe: str, current: str) -> Optional[str]:
+    """Davr yetmasa, keyingi kattaroq qadam (PERIOD_DAYS gacha); chegarada None."""
+    if timeframe not in SIZED_TIMEFRAMES:
+        return None
+    max_days = _days(PERIOD_DAYS[timeframe])
+    for days in PERIOD_LADDER_DAYS:
+        if _days(current) < days <= max_days:
+            return f"{days}d"
+    return None
+
+
+# Yahoo ga bir vaqtda ketadigan so'rovlar soni (skaner, monitor, alert tsikllari umumiy).
+# Cheklanmasa Yahoo so'rovlarni to'xtatadi: yfinance "possibly delisted; no price data
+# found" deb bo'sh javob qaytaradi va tasodifiy tickerlar yiqiladi.
+YAHOO_MAX_CONCURRENT = 2
+_yahoo_gate = threading.BoundedSemaphore(YAHOO_MAX_CONCURRENT)
+
+# Urinishlar orasidagi pauza (soniya): 1 + 3 = 4 urinish; har pauzaga <=30% tasodifiy qo'shimcha.
+RETRY_DELAYS_SEC = (1.0, 3.0, 6.0)
+
+# yfinance standart timeout'i 10 s. Sekin tarmoqda katta (730d ~ 478 KB) soatlik so'rov shunga
+# sig'masdan uziladi va yfinance buni "possibly delisted; no price data found" deb ko'rsatadi.
+YAHOO_TIMEOUT_SEC = 20
+
+# Soatlik (1h, 4h) so'rovni kerakli shamlar soniga moslash. Haftasiga eng kam shamlar soni
+# (forex ~120, oltin ~115, kripto 168): shundan kam bo'lgan bozorda davr avtomatik kattalashadi.
+SIZED_TIMEFRAMES = ("1h", "4h")
+HOURLY_BARS_PER_WEEK_MIN = 100
+PERIOD_LADDER_DAYS = (30, 90, 180, 365, 730)
+
+
 def _fetch_sync(ticker: str, interval: str, period: str, limit: int) -> Optional[pd.DataFrame]:
-    """Sinxron yfinance chaqiruvi (3 marta qayta urinish bilan)."""
+    """Sinxron yfinance chaqiruvi: umumiy qulf (bir vaqtda <= 2 so'rov) va o'sib boruvchi
+    pauzali qayta urinish. Pauza qulfdan TASHQARIDA o'tadi (boshqa oqimlarni to'smaydi)."""
     import time as _time
-    for attempt in range(3):
+
+    attempts = len(RETRY_DELAYS_SEC) + 1
+    reason = "bo'sh javob"
+    for attempt in range(attempts):
         try:
-            tk = yf.Ticker(ticker)
-            df = tk.history(period=period, interval=interval, auto_adjust=True)
+            with _yahoo_gate:
+                tk = yf.Ticker(ticker)
+                df = tk.history(
+                    period=period, interval=interval, auto_adjust=True,
+                    timeout=YAHOO_TIMEOUT_SEC,
+                )
 
             if df is not None and not df.empty:
                 # Ustun nomlarini kichik harfga o'girish
                 df.columns = [c.lower() for c in df.columns]
-                
+
                 # Kerakli ustunlarni tanlash
                 needed = ['open', 'high', 'low', 'close', 'volume']
                 if all(c in df.columns for c in needed):
                     df = df[needed].copy()
-                    
+
                     # Index ni UTC ga o'girish
                     if df.index.tzinfo is None:
                         df.index = df.index.tz_localize('UTC')
                     else:
                         df.index = df.index.tz_convert('UTC')
-                    
+
                     df.dropna(inplace=True)
                     if len(df) > limit:
                         df = df.tail(limit)
-                    
+
                     if not df.empty:
                         return df.astype(float)
-
-            # Agar bo'sh bo'lsa yoki xato bo'lsa, biroz kutib qayta urinish
-            _time.sleep(0.5 * (attempt + 1))
+            reason = "bo'sh javob"
         except Exception as e:
+            reason = f"{type(e).__name__}: {e}"
             logger.debug(f"yfinance urinish {attempt+1} xato ({ticker}): {e}")
-            _time.sleep(0.5 * (attempt + 1))
-            
-    logger.warning(f"yfinance: {ticker} uchun 3 ta urinishdan keyin ham ma'lumot olib bo'lmadi.")
+
+        if attempt < attempts - 1:
+            base = RETRY_DELAYS_SEC[attempt]
+            _time.sleep(base * (1.0 + 0.3 * random.random()))
+
+    logger.warning(
+        f"yfinance: {ticker} ({interval}, {period}) uchun {attempts} ta urinishdan keyin "
+        f"ham ma'lumot olib bo'lmadi (oxirgi sabab: {reason}). yfinance timeout yoki "
+        f"tarmoq xatosini ham shunday ko'rsatadi."
+    )
     return None
 
 
@@ -265,21 +334,34 @@ class ExchangeClient:
             fetch_limit = limit + 50
             fetch_tf = yf_interval
 
-        period = PERIOD_DAYS.get(timeframe, "8d")
+        # Soatlik so'rov kerakli shamlarga yetadigan eng kichik davr bilan boshlanadi
+        # (730d ~ 478 KB, sekin tarmoqda timeout beradi); sham yetmasa davr kattalashadi.
+        period = period_for(timeframe, fetch_limit)
 
         try:
             loop = asyncio.get_running_loop()
-            df = await loop.run_in_executor(
-                None, _fetch_sync, ticker, fetch_tf, period, fetch_limit
-            )
+            while True:
+                df = await loop.run_in_executor(
+                    None, _fetch_sync, ticker, fetch_tf, period, fetch_limit
+                )
 
-            if df is None:
-                logger.debug(f"[EXCHANGE] {symbol} ({ticker}): ma'lumot yo'q.")
-                return None
+                if df is None:
+                    logger.debug(f"[EXCHANGE] {symbol} ({ticker}): ma'lumot yo'q.")
+                    return None
 
-            # 4h resample
-            if need_resample:
-                df = _resample_4h(df)
+                # 4h resample
+                if need_resample:
+                    df = _resample_4h(df)
+
+                bigger = next_period(timeframe, period)
+                if len(df) < limit and bigger is not None:
+                    logger.debug(
+                        f"[EXCHANGE] {symbol}: {period} da {len(df)} < {limit} sham, "
+                        f"{bigger} bilan qayta so'raladi."
+                    )
+                    period = bigger
+                    continue
+                break
 
             if len(df) < 50:
                 logger.debug(f"[EXCHANGE] {symbol}: yetarli sham yo'q ({len(df)} < 50)")

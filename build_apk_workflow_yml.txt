@@ -15,35 +15,52 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "17"
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev libltdl-dev
+
       - name: Install Buildozer & Cython
         run: |
           pip install --upgrade pip
-          pip install buildozer cython==0.29.36
+          pip install buildozer cython==0.29.36 "setuptools<70"
           python - << 'EOF'
-          import buildozer.targets.android as ba, pathlib
+          import buildozer.targets.android as ba, pathlib, re
           p = pathlib.Path(ba.__file__)
           txt = p.read_text(encoding="utf-8")
-          txt = txt.replace("if 'build-tools;' in line", "if 'build-tools;' in line and '-rc' not in line and 'rc' not in line")
+          txt, n1 = re.subn(
+              r"if not line\.strip\(\)\.startswith\((['\"])build-tools;\1\):",
+              r"if not line.strip().startswith(\1build-tools;\1) or 'rc' in line.split('|')[0].lower():",
+              txt,
+          )
+          txt, n2 = re.subn(
+              r"latest_v_build_tools\s*=\s*sorted\(available_v_build_tools\)\[-1\]",
+              "latest_v_build_tools = sorted([v for v in available_v_build_tools if 'rc' not in str(v).lower()])[-1]",
+              txt,
+          )
+          assert n1 > 0 or n2 > 0, "Buildozer android.py patch did not match!"
           p.write_text(txt, encoding="utf-8")
+          print(f"Patched android.py: n1={n1}, n2={n2}")
           EOF
+
       - name: Prepare Client Spec & Build APK
         run: |
           cp mj_client_mobile.py main.py
           cp buildozer_client_spec.txt buildozer.spec
           buildozer -v android debug
+
       - name: Upload Client APK
         uses: actions/upload-artifact@v4
         with:
@@ -54,35 +71,52 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "17"
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev libltdl-dev
+
       - name: Install Buildozer & Cython
         run: |
           pip install --upgrade pip
-          pip install buildozer cython==0.29.36
+          pip install buildozer cython==0.29.36 "setuptools<70"
           python - << 'EOF'
-          import buildozer.targets.android as ba, pathlib
+          import buildozer.targets.android as ba, pathlib, re
           p = pathlib.Path(ba.__file__)
           txt = p.read_text(encoding="utf-8")
-          txt = txt.replace("if 'build-tools;' in line", "if 'build-tools;' in line and '-rc' not in line and 'rc' not in line")
+          txt, n1 = re.subn(
+              r"if not line\.strip\(\)\.startswith\((['\"])build-tools;\1\):",
+              r"if not line.strip().startswith(\1build-tools;\1) or 'rc' in line.split('|')[0].lower():",
+              txt,
+          )
+          txt, n2 = re.subn(
+              r"latest_v_build_tools\s*=\s*sorted\(available_v_build_tools\)\[-1\]",
+              "latest_v_build_tools = sorted([v for v in available_v_build_tools if 'rc' not in str(v).lower()])[-1]",
+              txt,
+          )
+          assert n1 > 0 or n2 > 0, "Buildozer android.py patch did not match!"
           p.write_text(txt, encoding="utf-8")
+          print(f"Patched android.py: n1={n1}, n2={n2}")
           EOF
+
       - name: Prepare Admin Spec & Build APK
         run: |
           cp mj_admin_mobile.py main.py
           cp buildozer_admin_spec.txt buildozer.spec
           buildozer -v android debug
+
       - name: Upload Admin APK
         uses: actions/upload-artifact@v4
         with:

@@ -38,19 +38,14 @@ symbols:
 - XAU/USD
 - EUR/USD
 - GBP/USD
-- BTC/USDT
-- ETH/USDT
-- XRP/USDT
 - USD/JPY
 - USD/CAD
 - USD/CHF
 - AUD/USD
 - NZD/USD
-- SOL/USDT
-- AVAX/USD
 telegram:
   enabled: true
-timeframe: 1h
+timeframe: 15m
 tp:
   breakeven_tp: 1
   tp1_mult: 1.5
@@ -59,6 +54,6 @@ tp:
 trend:
   fibo_split_enabled: true
   max_bars_forex: 120
-  risk_perc: 2.0
+  risk_perc: 1.0
   trail_atr: 1.5
   use_trail: true
