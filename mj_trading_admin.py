@@ -2,6 +2,7 @@ import os
 import re
 import json
 import requests
+from utils.admin_errors import explain_http_error
 import tempfile
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -245,6 +246,9 @@ class MJAdminApp(tk.Tk):
                 },
                 timeout=10,
             )
+            if r.status_code != 200:
+                messagebox.showerror("Xato", explain_http_error(r.status_code, r.text, r.url))
+                return
             data = r.json()
             if data.get("ok"):
                 self.refresh_all()
@@ -260,7 +264,10 @@ class MJAdminApp(tk.Tk):
             return
         key = self.tree_lic.item(sel[0])["values"][0]
         try:
-            requests.post(self._url("/admin/licenses/status"), headers=self._headers(), json={"license_key": key, "status": status}, timeout=10)
+            r = requests.post(self._url("/admin/licenses/status"), headers=self._headers(), json={"license_key": key, "status": status}, timeout=10)
+            if r.status_code != 200:
+                messagebox.showerror("Xato", explain_http_error(r.status_code, r.text, r.url))
+                return
             self.refresh_all()
         except Exception as e:
             messagebox.showerror("Xato", str(e))
@@ -320,7 +327,7 @@ class MJAdminApp(tk.Tk):
             if r.status_code == 200:
                 messagebox.showinfo("Saqlandi", "Barcha tarif, karta, domen va Telegram sozlamalari serverga saqlandi!")
             else:
-                messagebox.showerror("Xato", r.text)
+                messagebox.showerror("Xato", explain_http_error(r.status_code, r.text, r.url))
         except Exception as e:
             messagebox.showerror("Xato", str(e))
 
@@ -344,7 +351,11 @@ class MJAdminApp(tk.Tk):
         self._save_cfg()
         ensure_local_license_server(self.cfg["server_url"])
         try:
-            lics = requests.get(self._url("/admin/licenses"), headers=self._headers(), timeout=8).json().get("licenses", [])
+            r_lic = requests.get(self._url("/admin/licenses"), headers=self._headers(), timeout=8)
+            if r_lic.status_code != 200:
+                messagebox.showerror("Server", explain_http_error(r_lic.status_code, r_lic.text, r_lic.url))
+                return
+            lics = r_lic.json().get("licenses", [])
             pays = requests.get(self._url("/admin/payments"), headers=self._headers(), timeout=8).json().get("payments", [])
             st = requests.get(self._url("/admin/settings"), headers=self._headers(), timeout=8).json()
 
