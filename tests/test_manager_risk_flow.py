@@ -86,6 +86,8 @@ class FakeMT5:
 
 
 def run(monkeypatch, mt5, auto="ON", streak=0, quality=90.0, **settings):
+    # Bu fayl bitta-TP oqimini tekshiradi; TP-split (3 leg) tests/test_tp_split.py da.
+    settings.setdefault("mt5_tp_split", "OFF")
     db = FakeDB(mt5_auto_trade=auto, **settings)
     notifier = FakeNotifier()
     monkeypatch.setattr(mgr_mod, "MT5Client", lambda _db: mt5)

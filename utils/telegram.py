@@ -1,9 +1,11 @@
 import logging, asyncio, aiohttp, json, os, yaml, io
+import html
 import time
 
 from utils.ai_engine import AIEngine
 from utils.database import DatabaseManager
 from utils.mt5_client import MT5Client
+from utils import risk_settings
 from utils.robot_manager import RobotManager
 from utils import signal_reconcile
 from utils.telegram_text import split_caption, split_html, to_plain
@@ -69,7 +71,37 @@ class TelegramNotifier:
                     await self.send(ev)
             except Exception as e:
                 logger.warning(f"MT5 monitor xatosi: {e}")
+            await self._flush_risk_alerts()
             await asyncio.sleep(8)
+
+    async def _flush_risk_alerts(self):
+        """MT5 kill-switch ogohlantirishlarini adminlarga yuboradi.
+
+        MT5Client har ogohlantirishni kun/hafta davomida bir marta navbatga qo'yadi; bu yerda
+        navbat bo'shatiladi (avto-savdo ham, qo'lda savdo ham shu yo'ldan o'tadi).
+        """
+        try:
+            for text in self.mt5.drain_alerts():
+                await self.send(text)
+        except Exception as e:
+            logger.warning(f"Kill-switch ogohlantirishini yuborib bo'lmadi: {e}")
+
+    def _sync_kill_switch_alert(self, msg: str) -> bool:
+        """MT5Client bildirgichi (v27.6): ishlayotgan event loopda xabarni rejalashtiradi.
+
+        Loop yo'q bo'lsa (MT5 chaqiruvi ishchi oqimda) False qaytaradi: matn MT5Client
+        navbatida qoladi va monitor sikli (``_flush_risk_alerts``) yuboradi, ya'ni
+        ogohlantirish yo'qolmaydi.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        tasks = self.__dict__.setdefault("_alert_tasks", set())
+        task = loop.create_task(self.send(msg))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return True
 
     def _redact(self, value) -> str:
         """Xato matnidagi bot tokenini yashiradi (Bot API URL'i token'ni o'z ichiga oladi)."""
@@ -227,12 +259,58 @@ class TelegramNotifier:
         ], 'resize_keyboard': True}
         return json.dumps(ikb)
 
-    def _sync_kill_switch_alert(self, msg: str) -> None:
+    @staticmethod
+    def _pos_limit_value(raw) -> int:
+        """DB dagi limitni butun songa aylantiradi (buzuq qiymat: standart 1, manfiy: 0)."""
         try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(self.send(msg))
-        except RuntimeError:
-            pass
+            return max(0, int(float(str(raw).strip().replace(",", "."))))
+        except (TypeError, ValueError, OverflowError):
+            return 1
+
+    @staticmethod
+    def pos_limit_label(raw) -> str:
+        """Instrument limiti yozuvi: '1 ta', '3 ta' yoki 'Cheklovsiz' (0)."""
+        n = TelegramNotifier._pos_limit_value(raw)
+        return "Cheklovsiz" if n == 0 else f"{n} ta"
+
+    @staticmethod
+    def pos_limit_keyboard(raw) -> dict:
+        """1 / 2 / 3 / Cheklovsiz (0) inline tugmalari; joriy tanlov ✅ bilan."""
+        cur = TelegramNotifier._pos_limit_value(raw)
+
+        def btn(n: int, text: str) -> dict:
+            return {'text': ("✅ " if cur == n else "") + text, 'callback_data': f"mt5_poslim:{n}"}
+
+        return {'inline_keyboard': [
+            [btn(1, "1 ta"), btn(2, "2 ta"), btn(3, "3 ta")],
+            [btn(0, "Cheklovsiz (0)")],
+        ]}
+
+    @staticmethod
+    def pct_limit_keyboard(prefix: str, low: int, mid: int, high: int) -> dict:
+        """Haftalik / umumiy DD limiti tugmalari: low / mid / high % va O'chirish (0)."""
+        return {'inline_keyboard': [
+            [{'text': f"🛡 {low}%", 'callback_data': f"{prefix}:{low}"},
+             {'text': f"⚖️ {mid}%", 'callback_data': f"{prefix}:{mid}"}],
+            [{'text': f"🔥 {high}%", 'callback_data': f"{prefix}:{high}"},
+             {'text': "🔴 O'chirish (0%)", 'callback_data': f"{prefix}:0"}],
+        ]}
+
+    def _risk_limit_confirmation(self, alias: str) -> str:
+        """Saqlangan limit haqida tasdiq xabari (qiymat bazadan qayta o'qiladi)."""
+        if alias == "max_pos":
+            current = self.db.get_setting("mt5_max_pos_per_symbol", "1")
+            return f"✅ Instrument limiti belgilandi: <b>{self.pos_limit_label(current)}</b>"
+        key, title = {
+            "weekly_dd": ("mt5_weekly_dd_pct", "Haftalik zarar limiti"),
+            "total_dd": ("mt5_total_dd_pct", "Umumiy Drawdown Kill-Switch"),
+        }[alias]
+        try:
+            val = float(self.db.get_setting(key, "0"))
+        except (TypeError, ValueError):
+            val = 0.0
+        label = "O'chirildi (0%)" if val == 0 else f"-{val:g}%"
+        return f"✅ {title} belgilandi: <b>{label}</b>"
 
     async def _send_mt5_menu(self, uid: str):
         acc = self.mt5.get_account_info()
@@ -240,13 +318,12 @@ class TelegramNotifier:
         auto_btn = "🤖 Avto-Savdo: 🟢 YOQ" if auto_on else "🤖 Avto-Savdo: 🔴 O'CH"
         dd_limit = self.db.get_setting("mt5_daily_dd_pct", "3.0")
         sp_limit = self.db.get_setting("mt5_max_spread_pips", "3.5")
+        pos_lbl = self.pos_limit_label(self.db.get_setting("mt5_max_pos_per_symbol", "1"))
+        wk_dd = self.db.get_setting("mt5_weekly_dd_pct", "6.0")
+        tot_dd = self.db.get_setting("mt5_total_dd_pct", "12.0")
         d_tp = float(self.db.get_setting("mt5_dollar_tp", "0") or 0)
         d_sl = float(self.db.get_setting("mt5_dollar_sl", "0") or 0)
         dtpsl_lbl = f"TP ${d_tp:g} / SL ${d_sl:g}" if (d_tp > 0 or d_sl > 0) else "O'CH (SMC)"
-        max_pos_val = str(self.db.get_setting("mt5_max_pos_per_symbol", "1") or "1")
-        wk_dd = self.db.get_setting("mt5_weekly_dd_pct", "6.0")
-        tot_dd = self.db.get_setting("mt5_total_dd_pct", "12.0")
-        max_pos_lbl = "Cheklovsiz" if max_pos_val == "0" else f"{max_pos_val} ta"
 
         if acc.get("connected"):
             status_text = (
@@ -261,9 +338,9 @@ class TelegramNotifier:
                 f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"🛡 Kunlik Zarar Limiti: <b>-{dd_limit}%</b>\n"
                 f"📏 Maksimal Spread: <b>{sp_limit} pip</b>\n"
-                f"💵 $ TP / SL: <b>{dtpsl_lbl}</b>\n"
-                f"📊 Instrument limiti: <b>{max_pos_lbl}</b>\n"
-                f"📆 Haftalik Limit: <b>-{wk_dd}%</b> | 🛡 Umumiy DD: <b>-{tot_dd}%</b>"
+                f"📆 Haftalik Limit: <b>-{wk_dd}%</b> | 🛡 Umumiy DD: <b>-{tot_dd}%</b>\n"
+                f"📊 Instrument limiti: <b>{pos_lbl}</b>\n"
+                f"💵 $ TP / SL: <b>{dtpsl_lbl}</b>"
             )
         else:
             saved_login = self.db.get_setting("mt5_login", "")
@@ -280,7 +357,7 @@ class TelegramNotifier:
             [{'text': auto_btn}, {'text': "📊 Ochiq Bitimlar"}],
             [{'text': f"📉 Kunlik Limit ({dd_limit}%)"}, {'text': f"📆 Haftalik Limit ({wk_dd}%)"}],
             [{'text': f"🛡 Umumiy DD ({tot_dd}%)"}, {'text': f"📏 Spread Limiti ({sp_limit})"}],
-            [{'text': dtpsl_btn}, {'text': f"📊 Instrument limiti ({max_pos_lbl})"}],
+            [{'text': dtpsl_btn}, {'text': f"📊 Instrument limiti: {pos_lbl}"}],
             [{'text': "🔌 Hisobdan Uzish"}],
             [{'text': "🔙 Sozlamalarga Qaytish"}]
         ], 'resize_keyboard': True}
@@ -750,6 +827,99 @@ class TelegramNotifier:
         except Exception:
             await self.send(caption, cid=cid, kb=kb)
 
+    async def _mt5_open_tp_button(self, data: str, uid) -> None:
+        """`mt5_open_tp:<hash>:<1|2|3>`: signalni tanlangan TP bilan BITTA bitim qilib ochadi."""
+        parts = data.split(":")
+        sig_data = self.pending_trade_signals.get(parts[1]) if len(parts) > 1 else None
+        if not sig_data:
+            await self.send("⚠️ Signal ma'lumotlari eskirgan. Yangi signal kuting.", cid=uid)
+            return
+        number = int(parts[2]) if len(parts) > 2 and parts[2] in ("1", "2", "3") else 0
+        if not number:
+            return
+        try:
+            target_tp = float(sig_data.get(f"tp{number}") or 0)
+        except (TypeError, ValueError):
+            target_tp = 0.0
+        if target_tp <= 0:
+            await self.send(f"⚠️ Bu signalda TP{number} yo'q.", cid=uid)
+            return
+        risk_pct = None if sig_data.get("fixed_lot") else sig_data.get("risk_pct")
+        results = self.mt5.open_trade_all_accounts(
+            sig_data["symbol"], sig_data["direction"],
+            None if risk_pct else sig_data["lot"], sig_data["sl"], target_tp,
+            comment=f"Titan 1-Click TP{number}", risk_perc=risk_pct, check_duplicates=True,
+        )
+        lines, untracked = [], False
+        for res in results:
+            if res.get("ok"):
+                if res.get("is_active", True):
+                    self.db.add_mt5_trade(
+                        res["ticket"], sig_data["symbol"], sig_data["direction"],
+                        res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"],
+                        login=res.get("login"),
+                    )
+                else:
+                    untracked = True
+                lines.append(
+                    f"✅ Hisob <code>{res.get('login')}</code>: 🎫 <code>#{res['ticket']}</code> | "
+                    f"{res['volume']} Lot @ <code>{res['price']}</code> → TP{number} <code>{target_tp:.5g}</code>"
+                )
+            else:
+                lines.append(f"❌ Hisob <code>{res.get('login')}</code>: {res.get('error', 'Xato')}")
+        text = f"🚀 <b>MT5 Savdo ({sig_data['symbol']} {sig_data['direction'].upper()}, TP{number}):</b>\n" + "\n".join(lines)
+        if untracked:
+            text += "\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi."
+        await self.send(text, cid=uid)
+        await self._flush_risk_alerts()
+
+    async def _mt5_open_split_button(self, data: str, uid) -> None:
+        """`mt5_open_split:<hash>`: signalni TP1/TP2/TP3 leglariga bo'lib ochadi.
+
+        TP1 leg o'zi TP1 da yopiladi; TP2/TP3 leglari kuzatuvga yoziladi va TP1 da faqat SL ->
+        kirishga o'tadi (`no_partial`: 50% yopilmaydi). Yagona leg (hajm kichik) oddiy bitim.
+        """
+        parts = data.split(":")
+        sig_data = self.pending_trade_signals.get(parts[1]) if len(parts) > 1 else None
+        if not sig_data:
+            await self.send("⚠️ Signal ma'lumotlari eskirgan. Yangi signal kuting.", cid=uid)
+            return
+        targets = [("TP1", float(sig_data["tp1"])), ("TP2", float(sig_data["tp2"]))]
+        if float(sig_data.get("tp3") or 0) > 0:
+            targets.append(("TP3", float(sig_data["tp3"])))
+        risk_pct = None if sig_data.get("fixed_lot") else sig_data.get("risk_pct")
+        results = self.mt5.open_trade_split_all_accounts(
+            sig_data["symbol"], sig_data["direction"],
+            None if risk_pct else sig_data["lot"], sig_data["sl"], targets,
+            comment="Titan 1-Click", risk_perc=risk_pct, check_duplicates=True,
+        )
+        lines, untracked = [], False
+        for res in results:
+            label = res.get("tp_label", "TP")
+            if res.get("ok"):
+                if res.get("is_active", True):
+                    if label != "TP1":
+                        self.db.add_mt5_trade(
+                            res["ticket"], sig_data["symbol"], sig_data["direction"],
+                            res["price"], sig_data["sl"], sig_data["tp1"],
+                            float(res.get("tp") or sig_data["tp2"] or sig_data["tp1"]),
+                            res["volume"], login=res.get("login"),
+                            no_partial=int(res.get("split_count", 1)) > 1,
+                        )
+                else:
+                    untracked = True
+                lines.append(
+                    f"✅ {label} | Hisob <code>{res.get('login')}</code>: 🎫 <code>#{res['ticket']}</code> | "
+                    f"{res['volume']} Lot @ <code>{res['price']}</code> → <code>{float(res.get('tp') or 0):.5g}</code>"
+                )
+            else:
+                lines.append(f"❌ {label} | Hisob <code>{res.get('login')}</code>: {res.get('error', 'Xato')}")
+        text = f"🚀 <b>MT5 Savdo, 3 ga bo'lib ({sig_data['symbol']} {sig_data['direction'].upper()}):</b>\n" + "\n".join(lines)
+        if untracked:
+            text += "\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi."
+        await self.send(text, cid=uid)
+        await self._flush_risk_alerts()
+
     async def handle_update(self, u, bs, cfg_full, sess, off_file):
         off = u['update_id']
         m = u.get('message', {})
@@ -992,6 +1162,33 @@ class TelegramNotifier:
                 await self.send(labels.get(key, "Yangi qiymatni kiriting:") + "\n<i>(Bekor qilish uchun /cancel yozing)</i>", cid=uid)
                 return off
 
+            elif d.startswith("mt5_poslim:") and is_admin:
+                raw_limit = d.split(":", 1)[1]
+                ok_lim, msg_lim = risk_settings.set_value(self.db, "max_pos_per_symbol", raw_limit)
+                if ok_lim:
+                    await self.send(
+                        f"✅ Instrument limiti: <b>{self.pos_limit_label(raw_limit)}</b>\n"
+                        f"<i>Bitta instrument + yo'nalishda shuncha ochiq pozitsiyadan keyin yangi kirish bloklanadi.</i>",
+                        cid=uid
+                    )
+                    await self._send_mt5_menu(uid)
+                else:
+                    await self.send(f"❌ {html.escape(msg_lim)}", cid=uid)
+                return off
+
+            elif d.startswith(("mt5_wk_dd:", "mt5_tot_dd:", "mt5_max_pos:")) and is_admin:
+                prefix_lim, raw_lim = d.split(":", 1)
+                alias_lim = {
+                    "mt5_wk_dd": "weekly_dd", "mt5_tot_dd": "total_dd", "mt5_max_pos": "max_pos",
+                }[prefix_lim]
+                ok_lim, msg_lim = risk_settings.set_value(self.db, alias_lim, raw_lim)
+                if ok_lim:
+                    await self.send(self._risk_limit_confirmation(alias_lim), cid=uid)
+                    await self._send_mt5_menu(uid)
+                else:
+                    await self.send(f"❌ {html.escape(msg_lim)}", cid=uid)
+                return off
+
             elif d.startswith("mt5_dtpsl:") and is_admin:
                 try:
                     _, tp_s, sl_s = d.split(":")
@@ -1002,45 +1199,6 @@ class TelegramNotifier:
                         await self.send("🔴 Dollar bo'yicha TP/SL o'chirildi (odatiy SMC TP/SL ishlaydi).", cid=uid)
                     else:
                         await self.send(f"✅ Dollar bo'yicha sozlandi: <b>TP ${tp_v:g} | SL ${sl_v:g}</b>", cid=uid)
-                    await self._send_mt5_menu(uid)
-                except Exception as e:
-                    await self.send(f"❌ Xato: {e}", cid=uid)
-                return off
-
-            elif d.startswith("mt5_wk_dd:") and is_admin:
-                try:
-                    val = float(d.split(":", 1)[1])
-                    if val < 0 or val > 100:
-                        raise ValueError("0..100 oraliqda bo'lishi kerak")
-                    self.db.set_setting("mt5_weekly_dd_pct", str(val))
-                    lbl = "O'chirildi (0%)" if val == 0 else f"-{val:g}%"
-                    await self.send(f"✅ Haftalik zarar limiti belgilandi: <b>{lbl}</b>", cid=uid)
-                    await self._send_mt5_menu(uid)
-                except Exception as e:
-                    await self.send(f"❌ Xato: {e}", cid=uid)
-                return off
-
-            elif d.startswith("mt5_tot_dd:") and is_admin:
-                try:
-                    val = float(d.split(":", 1)[1])
-                    if val < 0 or val > 100:
-                        raise ValueError("0..100 oraliqda bo'lishi kerak")
-                    self.db.set_setting("mt5_total_dd_pct", str(val))
-                    lbl = "O'chirildi (0%)" if val == 0 else f"-{val:g}%"
-                    await self.send(f"✅ Umumiy Drawdown Kill-Switch belgilandi: <b>{lbl}</b>", cid=uid)
-                    await self._send_mt5_menu(uid)
-                except Exception as e:
-                    await self.send(f"❌ Xato: {e}", cid=uid)
-                return off
-
-            elif d.startswith("mt5_max_pos:") and is_admin:
-                try:
-                    val = int(d.split(":", 1)[1])
-                    if val < 0 or val > 20:
-                        raise ValueError("0..20 oraliqda bo'lishi kerak")
-                    self.db.set_setting("mt5_max_pos_per_symbol", str(val))
-                    lbl = "Cheklovsiz (0)" if val == 0 else f"{val} ta"
-                    await self.send(f"✅ Instrument limiti belgilandi: <b>{lbl}</b>", cid=uid)
                     await self._send_mt5_menu(uid)
                 except Exception as e:
                     await self.send(f"❌ Xato: {e}", cid=uid)
@@ -1207,6 +1365,14 @@ class TelegramNotifier:
                 )
                 return off
 
+            # ── Signal tugmalari: TP1/TP2/TP3 alohida yoki "3 ga bo'lib ochish" ──
+            if d.startswith("mt5_open_tp:") and is_admin:
+                await self._mt5_open_tp_button(d, uid)
+                return off
+            if d.startswith("mt5_open_split:") and is_admin:
+                await self._mt5_open_split_button(d, uid)
+                return off
+
             # ── MT5 1-bosishda Savdo Ochish, BU, Yopish ──
             if d.startswith("mt5_open:") and is_admin:
                 sig_hash = d.replace("mt5_open:", "")
@@ -1222,7 +1388,8 @@ class TelegramNotifier:
                 results = self.mt5.open_trade_all_accounts(
                     sig_data["symbol"], sig_data["direction"],
                     None if risk_pct else sig_data["lot"], sig_data["sl"], target_tp,
-                    comment="Titan 1-Click", risk_perc=risk_pct, check_duplicates=True
+                    comment="Titan 1-Click", risk_perc=risk_pct,
+                    check_duplicates=True
                 )
                 ok_lines = []
                 err_lines = []
@@ -1233,7 +1400,8 @@ class TelegramNotifier:
                         if res.get("is_active", True):
                             self.db.add_mt5_trade(
                                 res["ticket"], sig_data["symbol"], sig_data["direction"],
-                                res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"]
+                                res["price"], sig_data["sl"], sig_data["tp1"], target_tp, res["volume"],
+                                login=res.get("login")
                             )
                         else:
                             untracked = True
@@ -1246,6 +1414,7 @@ class TelegramNotifier:
                 if untracked:
                     summary_msg += "\nℹ️ Auto-BU/Partial faqat faol hisobdagi bitimlar uchun ishlaydi."
                 await self.send(summary_msg, cid=uid)
+                await self._flush_risk_alerts()
                 return off
 
             elif d.startswith("rob_start:") and is_admin:
@@ -1441,7 +1610,7 @@ class TelegramNotifier:
                 ticket = int(d.replace("mt5_close:", ""))
                 ok, msg = self.mt5.close_position(ticket)
                 if ok:
-                    self.db.delete_mt5_trade(ticket)
+                    self.db.delete_mt5_trade(ticket, login=self.mt5.connected_login())
                 await self.send(f"{'✅' if ok else '❌'} {msg}", cid=uid)
                 return off
 
@@ -2040,7 +2209,7 @@ class TelegramNotifier:
 
             if current_state == "wait_mt5_login" and is_admin and t:
                 if not t.strip().isdigit():
-                    await self.send("❌ Login faqat raqamlardan iborat bo'lishi kerak (masalan: <code>337358492</code>):", cid=uid)
+                    await self.send("❌ Login faqat raqamlardan iborat bo'lishi kerak (masalan: <code>12345678</code>):", cid=uid)
                     return off
                 self.temp_data[uid] = {"mt5_login": int(t.strip())}
                 self.user_states[uid] = "wait_mt5_password"
@@ -2606,28 +2775,30 @@ class TelegramNotifier:
 
             elif "Haftalik Limit" in t and is_admin:
                 cur_wk = self.db.get_setting("mt5_weekly_dd_pct", "6.0")
-                ikb_wk = {'inline_keyboard': [
-                    [{'text': "🛡 6%", 'callback_data': "mt5_wk_dd:6"},
-                     {'text': "⚖️ 10%", 'callback_data': "mt5_wk_dd:10"}],
-                    [{'text': "🔥 15%", 'callback_data': "mt5_wk_dd:15"},
-                     {'text': "🔴 O'chirish (0%)", 'callback_data': "mt5_wk_dd:0"}],
-                ]}
                 await self.send(
-                    f"📆 <b>Haftalik zarar limiti (Kill-Switch)</b>\nJoriy limit: <b>-{cur_wk}%</b>\n\nTanlang:",
-                    cid=uid, kb=json.dumps(ikb_wk)
+                    f"📆 <b>Haftalik zarar limiti (Kill-Switch)</b>\nJoriy limit: <b>-{cur_wk}%</b>\n\n"
+                    f"Dushanba 00:00 UTC dan beri yopiq + ochiq zarar shu foizga yetsa yangi savdo "
+                    f"to'xtaydi (0 = o'chiq). Tanlang:",
+                    cid=uid, kb=json.dumps(self.pct_limit_keyboard("mt5_wk_dd", 6, 10, 15))
                 )
 
             elif "Umumiy DD" in t and is_admin:
                 cur_tot = self.db.get_setting("mt5_total_dd_pct", "12.0")
-                ikb_tot = {'inline_keyboard': [
-                    [{'text': "🛡 10%", 'callback_data': "mt5_tot_dd:10"},
-                     {'text': "⚖️ 12%", 'callback_data': "mt5_tot_dd:12"}],
-                    [{'text': "🔥 20%", 'callback_data': "mt5_tot_dd:20"},
-                     {'text': "🔴 O'chirish (0%)", 'callback_data': "mt5_tot_dd:0"}],
-                ]}
                 await self.send(
-                    f"🛡 <b>Umumiy Drawdown Kill-Switch</b>\nJoriy limit: <b>-{cur_tot}%</b>\n\nTanlang:",
-                    cid=uid, kb=json.dumps(ikb_tot)
+                    f"🛡 <b>Umumiy Drawdown Kill-Switch</b>\nJoriy limit: <b>-{cur_tot}%</b>\n\n"
+                    f"Pik equity dan shuncha tushsa kill-switch yoqiladi va equity tiklansa ham yoniq "
+                    f"qoladi (0 = o'chiq). Tanlang:",
+                    cid=uid, kb=json.dumps(self.pct_limit_keyboard("mt5_tot_dd", 10, 12, 20))
+                )
+
+            elif "Instrument limiti" in t and is_admin:
+                cur_lim = self.db.get_setting("mt5_max_pos_per_symbol", "1")
+                await self.send(
+                    f"📊 <b>Instrument limiti</b>\nJoriy holat: <b>{self.pos_limit_label(cur_lim)}</b>\n\n"
+                    f"Bitta instrument va bitta yo'nalishda (masalan EUR/USD BUY) bir vaqtda nechta ochiq "
+                    f"pozitsiya bo'lishi mumkin? Limitga yetilsa, yangi kirish bloklanadi "
+                    f"(har bir MT5 hisob alohida tekshiriladi). Tanlang:",
+                    cid=uid, kb=json.dumps(self.pos_limit_keyboard(cur_lim))
                 )
 
             elif "Kunlik Limit" in t and is_admin:
@@ -2654,22 +2825,6 @@ class TelegramNotifier:
                     f"💵 <b>Dollar bo'yicha TP / SL</b>\nJoriy holat: <b>{cur_lbl}</b>\n\n"
                     f"Har bir yangi bitim uchun maqsadli foyda (TP) va zarar (SL) ni tanlang:",
                     cid=uid, kb=json.dumps(ikb_d)
-                )
-
-            elif "Instrument limiti" in t and is_admin:
-                cur_mp = str(self.db.get_setting("mt5_max_pos_per_symbol", "1") or "1")
-                cur_lbl = "Cheklovsiz (0)" if cur_mp == "0" else f"{cur_mp} ta"
-                ikb_mp = {'inline_keyboard': [
-                    [{'text': "1️⃣ 1 ta", 'callback_data': "mt5_max_pos:1"},
-                     {'text': "2️⃣ 2 ta", 'callback_data': "mt5_max_pos:2"}],
-                    [{'text': "3️⃣ 3 ta", 'callback_data': "mt5_max_pos:3"},
-                     {'text': "♾ Cheklovsiz (0)", 'callback_data': "mt5_max_pos:0"}],
-                ]}
-                await self.send(
-                    f"📊 <b>Instrument va yo'nalish bo'yicha limit</b>\n"
-                    f"Joriy holat: <b>{cur_lbl}</b>\n\n"
-                    f"Bitta instrument + yo'nalishda (BUY yoki SELL) maksimal nechta ochiq pozitsiyaga ruxsat berilsin?",
-                    cid=uid, kb=json.dumps(ikb_mp)
                 )
 
             elif "Ochiq Bitimlar" in t and is_admin:
@@ -2793,18 +2948,23 @@ class TelegramNotifier:
                     d_ok, _, dd_st = self.mt5.check_daily_drawdown()
                     w_ok, _, wk_st = self.mt5.check_weekly_drawdown()
                     t_ok, _, tot_st = self.mt5.check_total_drawdown()
-                    ks_blocked = (not d_ok) or (not w_ok) or (not t_ok)
+                    ks_blocked = not (d_ok and w_ok and t_ok)
+                    wk_pnl = float(wk_st.get('closed_pnl', 0) or 0) + float(wk_st.get('floating_pnl', 0) or 0)
+                    wk_lim = wk_st.get('limit_pct', 6)
+                    tot_lim = tot_st.get('limit_pct', 12)
                     dd_line = (
                         f"📅 Bugungi P&L: <b>${dd_st.get('total_day_pnl', 0):+,.2f}</b> (DD: {dd_st.get('dd_pct', 0)}% / -{dd_st.get('limit_pct', 3)}%)\n"
-                        f"📆 Haftalik P&L: <b>${wk_st.get('total_week_pnl', 0):+,.2f}</b> (Limit: -{wk_st.get('limit_pct', 6)}%)\n"
-                        f"🛡 Umumiy DD: <b>-{tot_st.get('dd_pct', 0)}%</b> (Limit: -{tot_st.get('limit_pct', 12)}%)\n"
+                        f"📆 Haftalik P&L: <b>${wk_pnl:+,.2f}</b> (zarar: {wk_st.get('dd_pct', 0)}% / " + (f"limit -{wk_lim}%)\n" if wk_lim else "limit o'chiq)\n") +
+                        f"🛡 Umumiy DD: <b>-{tot_st.get('dd_pct', 0)}%</b> (" + (f"limit -{tot_lim}%)\n" if tot_lim else "limit o'chiq)\n")
                     )
                 msg = (f"⚖️ <b>JORIY RISK HOLATI:</b>\n\n"
                        f"💰 Balans: <b>${b:,.2f}</b>\n"
                        f"{dd_line}"
                        f"📉 Ketma-ket Zararlar: <b>{streak}</b>\n")
-                if ks_blocked or streak >= 3:
-                    msg += "\n🚨 <b>DIQQAT! Risk limiti yoki ketma-ket zarar chegarasi faollashgan!</b>"
+                if ks_blocked:
+                    msg += "\n🚨 <b>DIQQAT! Kill-switch faol: risk limiti yetgan, yangi savdo bloklangan!</b>"
+                elif streak >= 3:
+                    msg += "\n⚠️ <b>DIQQAT! Katta ketma-ket zarar! Riskni kamaytiring.</b>"
                 else:
                     msg += "\n✅ <b>Holat barqaror. Risk menejmenti nazoratda.</b>"
                 await self.send(msg, cid=uid)

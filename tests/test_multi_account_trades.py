@@ -447,6 +447,8 @@ class ManagerTwoAccountsTests(MultiAccountCase):
     def setUp(self) -> None:
         super().setUp()
         self.db.set_setting("mt5_auto_trade", "ON")
+        # Bu sinf bitta-TP oqimini tekshiradi; TP-split (3 leg) tests/test_tp_split.py da.
+        self.db.set_setting("mt5_tp_split", "OFF")
         self.messages: List[str] = []
         outer = self
 

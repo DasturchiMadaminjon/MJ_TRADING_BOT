@@ -69,6 +69,10 @@ class _FakeRiskGuard:
 
 class TestTPSplit(unittest.TestCase):
     def setUp(self):
+        # utils.mt5_client could already be imported (mt5=None) by another test module
+        _pin = patch.object(mt5_mod, "mt5", mock_mt5)
+        _pin.start()
+        self.addCleanup(_pin.stop)
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.tmpdir.name, "test.db")
         self.db = DatabaseManager(self.db_path)
@@ -212,6 +216,10 @@ class TestSplitRealPath(unittest.TestCase):
     """open_trade_split_all_accounts -> HAQIQIY open_trade (faqat MT5 va hisob qismlari soxta)."""
 
     def setUp(self):
+        # utils.mt5_client could already be imported (mt5=None) by another test module
+        _pin = patch.object(mt5_mod, "mt5", mock_mt5)
+        _pin.start()
+        self.addCleanup(_pin.stop)
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db = DatabaseManager(os.path.join(self.tmpdir.name, "t.db"))
         self.db.set_setting("mt5_login", str(LOGIN))
@@ -326,6 +334,10 @@ class TestSplitRealPath(unittest.TestCase):
 
 class TestMonitorHardening(unittest.TestCase):
     def setUp(self):
+        # utils.mt5_client could already be imported (mt5=None) by another test module
+        _pin = patch.object(mt5_mod, "mt5", mock_mt5)
+        _pin.start()
+        self.addCleanup(_pin.stop)
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db = DatabaseManager(os.path.join(self.tmpdir.name, "m.db"))
         self.db.set_setting("mt5_login", str(LOGIN))

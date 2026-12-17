@@ -62,7 +62,7 @@ def test_weekly_drawdown_sees_loss_closed_minutes_ago(conn):
     client, fake = conn
     install_range_filtering_history(fake, [recent_loss(-3.0)])
     _, _, stats = client.check_weekly_drawdown()
-    assert stats["total_week_pnl"] == pytest.approx(-3.0)
+    assert stats["closed_pnl"] == pytest.approx(-3.0)
 
 
 def test_magic_summary_counts_loss_closed_minutes_ago(conn):

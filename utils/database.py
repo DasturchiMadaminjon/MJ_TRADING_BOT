@@ -5,6 +5,27 @@ from datetime import datetime, timezone, timedelta
 
 logger = logging.getLogger(__name__)
 
+# MT5 kuzatuvdagi bitimlar: kalit (login, ticket). Ticket raqami har broker serverida alohida
+# sanaladi, shuning uchun ikki hisobda bir xil ticket bo'lishi mumkin.
+MT5_TRADES_DDL = '''
+    CREATE TABLE IF NOT EXISTS mt5_trades (
+        ticket INTEGER NOT NULL,
+        login INTEGER NOT NULL DEFAULT 0,
+        symbol TEXT,
+        direction TEXT,
+        entry REAL,
+        sl REAL,
+        tp1 REAL,
+        tp2 REAL,
+        initial_volume REAL,
+        tp1_done INTEGER DEFAULT 0,
+        no_partial INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (login, ticket)
+    )
+'''
+
+
 class DatabaseManager:
     def __init__(self, db_path=None):
         if not db_path:
@@ -144,20 +165,9 @@ class DatabaseManager:
             ''')
 
             # ── MT5 Aktiv Savdolar (Auto-Breakeven & Partial Close) ────────
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS mt5_trades (
-                    ticket INTEGER PRIMARY KEY,
-                    symbol TEXT,
-                    direction TEXT,
-                    entry REAL,
-                    sl REAL,
-                    tp1 REAL,
-                    tp2 REAL,
-                    initial_volume REAL,
-                    tp1_done INTEGER DEFAULT 0,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
+            cursor.execute(MT5_TRADES_DDL)
+            self._migrate_mt5_trades_login(conn)
+            self._migrate_mt5_trades_no_partial(conn)
 
             # ✅ SQLite INDEX — Migratsiyadan KEYIN (ustunlar tayyor bo'lganida)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_sig_timestamp ON signals(timestamp)")
@@ -173,34 +183,119 @@ class DatabaseManager:
         finally:
             conn.close()
 
+    def _migrate_mt5_trades_login(self, conn) -> None:
+        """Eski `mt5_trades` (yagona kalit: ticket, hisob ustuni yo'q) ni (login, ticket) kalitiga o'tkazadi.
+
+        Eski qatorlar o'sha paytdagi faol hisobga (`mt5_login`) yoziladi: ular shu hisobda ochilgan.
+        Faol hisob noma'lum bo'lsa login = 0 ("noma'lum": monitor uni ulangan hisobniki deb qaraydi).
+        Hammasi bitta tranzaksiyada: xato bo'lsa eski jadval o'zgarishsiz qoladi.
+        """
+        try:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(mt5_trades)")]
+            if not cols or "login" in cols:
+                return
+            legacy_login = 0
+            try:
+                row = conn.execute("SELECT value FROM stats WHERE key = 'mt5_login'").fetchone()
+                legacy_login = self._login_from(row[0]) if row else 0
+            except sqlite3.Error:
+                legacy_login = 0
+            conn.commit()  # ochiq tranzaksiya qolmasin: DDL ni bitta BEGIN ichida bajaramiz
+            conn.execute("BEGIN")
+            conn.execute("ALTER TABLE mt5_trades RENAME TO mt5_trades_legacy")
+            conn.execute(MT5_TRADES_DDL)
+            conn.execute(
+                "INSERT INTO mt5_trades (ticket, login, symbol, direction, entry, sl, tp1, tp2, "
+                "initial_volume, tp1_done, created_at) "
+                "SELECT ticket, ?, symbol, direction, entry, sl, tp1, tp2, initial_volume, "
+                "tp1_done, created_at FROM mt5_trades_legacy",
+                (legacy_login,),
+            )
+            conn.execute("DROP TABLE mt5_trades_legacy")
+            conn.commit()
+            logger.info("mt5_trades migratsiya: hisob raqami ustuni qo'shildi (login=%s)", legacy_login)
+        except Exception as e:
+            conn.rollback()
+            logger.error("mt5_trades migratsiya xatosi (eski jadval o'zgarmadi): %s", e)
+
+    def _migrate_mt5_trades_no_partial(self, conn) -> None:
+        """Eski `mt5_trades` ga `no_partial` ustunini qo'shadi (TP-split leglari 50% yopilmaydi).
+
+        Ustun yo'q bo'lsa qo'shiladi, eski qatorlar 0 (oddiy bitim, 50% yopiladi) bo'ladi.
+        """
+        try:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(mt5_trades)")]
+            if cols and "no_partial" not in cols:
+                conn.execute("ALTER TABLE mt5_trades ADD COLUMN no_partial INTEGER DEFAULT 0")
+                conn.commit()
+                logger.info("mt5_trades migratsiya: no_partial ustuni qo'shildi")
+        except Exception as e:
+            conn.rollback()
+            logger.error("mt5_trades no_partial migratsiya xatosi: %s", e)
+
+    @staticmethod
+    def _login_from(raw) -> int:
+        """Hisob raqamini butun songa aylantiradi; noto'g'ri/bo'sh qiymat -> 0 (noma'lum)."""
+        text = "" if raw is None else str(raw).strip()
+        return int(text) if text.isascii() and text.isdigit() else 0
+
+    def _trade_login(self, login=None) -> int:
+        """Bitim yozuvi uchun hisob raqami: berilmasa faol hisob (`mt5_login` sozlamasi)."""
+        raw = self.get_setting("mt5_login", "") if login is None else login
+        return self._login_from(raw)
+
     # ── MT5 Aktiv Savdolar ─────────────────────────────────────────────────────
-    def add_mt5_trade(self, ticket: int, symbol: str, direction: str, entry: float, sl: float, tp1: float, tp2: float, volume: float):
+    def add_mt5_trade(self, ticket: int, symbol: str, direction: str, entry: float, sl: float, tp1: float, tp2: float, volume: float, login=None, no_partial: bool = False):
+        """Kuzatuvga bitim qo'shadi. `login` berilmasa faol hisob raqami yoziladi.
+
+        `no_partial=True`: TP-split leg. TP1 ga yetganda 50% yopilmaydi, faqat SL kirishga o'tadi.
+        """
         query = (
             "INSERT OR REPLACE INTO mt5_trades "
-            "(ticket, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)"
+            "(ticket, login, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done, no_partial) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)"
         )
-        self._execute_query(query, (int(ticket), symbol, direction, float(entry), float(sl), float(tp1), float(tp2), float(volume)))
+        self._execute_query(query, (int(ticket), self._trade_login(login), symbol, direction, float(entry), float(sl), float(tp1), float(tp2), float(volume), 1 if no_partial else 0))
 
-    def get_active_mt5_trades(self) -> list:
-        rows = self._execute_query(
-            "SELECT ticket, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done FROM mt5_trades",
-            (), is_fetch=True
-        ) or []
+    def get_active_mt5_trades(self, login=None) -> list:
+        """Kuzatuvdagi bitimlar. `login` berilsa: shu hisobniki + hisobi noma'lum (0) qatorlar."""
+        sql = (
+            "SELECT ticket, login, symbol, direction, entry, sl, tp1, tp2, initial_volume, tp1_done, "
+            "no_partial FROM mt5_trades"
+        )
+        params: tuple = ()
+        if login is not None:
+            sql += " WHERE login = ? OR login = 0"
+            params = (self._trade_login(login),)
+        rows = self._execute_query(sql + " ORDER BY ticket, login", params, is_fetch=True) or []
         return [
             {
-                "ticket": r[0], "symbol": r[1], "direction": r[2],
-                "entry": r[3], "sl": r[4], "tp1": r[5], "tp2": r[6],
-                "initial_volume": r[7], "tp1_done": bool(r[8]),
+                "ticket": r[0], "login": r[1], "symbol": r[2], "direction": r[3],
+                "entry": r[4], "sl": r[5], "tp1": r[6], "tp2": r[7],
+                "initial_volume": r[8], "tp1_done": bool(r[9]), "no_partial": bool(r[10]),
             }
             for r in rows
         ]
 
-    def mark_mt5_tp1_done(self, ticket: int):
-        self._execute_query("UPDATE mt5_trades SET tp1_done = 1 WHERE ticket = ?", (int(ticket),))
+    def mark_mt5_tp1_done(self, ticket: int, login=None):
+        """TP1 bajarildi. `login` berilmasa shu ticket barcha hisoblarda belgilanadi (eski xatti-harakat)."""
+        if login is None:
+            self._execute_query("UPDATE mt5_trades SET tp1_done = 1 WHERE ticket = ?", (int(ticket),))
+        else:
+            self._execute_query(
+                "UPDATE mt5_trades SET tp1_done = 1 WHERE ticket = ? AND login = ?",
+                (int(ticket), self._trade_login(login)),
+            )
 
-    def delete_mt5_trade(self, ticket: int):
-        self._execute_query("DELETE FROM mt5_trades WHERE ticket = ?", (int(ticket),))
+    def delete_mt5_trade(self, ticket: int, login=None):
+        """Kuzatuvdan o'chiradi. `login` berilmasa shu ticket barcha hisoblardan o'chadi (eski xatti-harakat)."""
+        if login is None:
+            self._execute_query("DELETE FROM mt5_trades WHERE ticket = ?", (int(ticket),))
+        else:
+            self._execute_query(
+                "DELETE FROM mt5_trades WHERE ticket = ? AND login = ?",
+                (int(ticket), self._trade_login(login)),
+            )
 
     # ── Signallar ──────────────────────────────────────────────────────────────
     def add_signal(self, time_str, symbol, direction, entry, sl, tp1, quality, reason, sig_hash=None):
@@ -357,6 +452,33 @@ class DatabaseManager:
         return [{'time': r[0], 'symbol': r[1], 'direction': r[2],
                  'entry': r[3], 'sl': r[4], 'tp1': r[5],
                  'quality': r[6], 'result': r[7]} for r in rows]
+
+    def delete_settings_by_prefix(self, prefix: str) -> int:
+        """`prefix` bilan boshlanadigan sozlamalarni o'chiradi; o'chirilganlar sonini qaytaradi.
+
+        Parametrlangan so'rov (substr bilan): prefiksdagi `_` va `%` belgilari maxsus emas.
+        """
+        if not prefix:
+            return 0
+        rows = self._execute_query(
+            "SELECT COUNT(*) FROM stats WHERE substr(key, 1, ?) = ?",
+            (len(prefix), prefix), is_fetch=True)
+        count = int(rows[0][0]) if rows else 0
+        if count:
+            self._execute_query(
+                "DELETE FROM stats WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
+        return count
+
+    # ── Savdo jurnali (kitob: barcha savdolarni yozib boring) ───────────────────
+    def get_signal_journal(self, days: int = 30) -> list:
+        """So'nggi `days` kundagi hamma signallar (eskidan yangiga), natijasi bilan."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M')
+        query = ("SELECT id, time, symbol, direction, entry, sl, tp1, quality, reason, "
+                 "result, realized_pnl FROM signals WHERE time >= ? ORDER BY id ASC")
+        rows = self._execute_query(query, (cutoff,), is_fetch=True) or []
+        keys = ('id', 'time', 'symbol', 'direction', 'entry', 'sl', 'tp1', 'quality',
+                'reason', 'result', 'realized_pnl')
+        return [dict(zip(keys, r)) for r in rows]
 
     # ── Sprint 2: Oylik va haftalik P&L ────────────────────────────────────────
     def get_period_pnl(self, days: int = 30) -> dict:

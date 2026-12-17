@@ -25,3 +25,9 @@ Tekshirilgan oqim: signal -> `TradeManager.process_and_send_signal` / "3 ga bo'l
 
 ## Cheklov
 Foyda kafolati yo'q: kod faqat qoidalar bo'yicha to'g'ri ochish va himoyani ta'minlaydi.
+
+## Tiklash eslatmasi (2026-12-17)
+Kod zip orqali lokal fayllar ustiga yozilganda `utils/mt5_client.py`, `utils/database.py` va `utils/telegram.py` dagi TP-split qismi yo'qolgan edi. Tiklash testlar va `core/manager.py` asosida qilindi:
+- `$-SL` butun signal hajmi bo'yicha hisoblanadi (`open_trade(..., dollar_basis_vol=umumiy_hajm)`); `$-TP` split leglarda e'tiborga olinmaydi (har leg o'z TP sida yopiladi).
+- Telegram: `mt5_open_split:<hash>` (3 ga bo'lib) va `mt5_open_tp:<hash>:<1|2|3>` (bitta TP). TP1 leg kuzatuvga yozilmaydi, TP2/TP3 `no_partial=1` bilan yoziladi.
+- Sinov: `tests/test_tp_split.py` (21) va `tests/test_telegram_tp_buttons.py` (17).
