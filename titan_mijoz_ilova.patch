@@ -1,0 +1,211 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 668b156..109a99a 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -18,6 +18,7 @@ Titan V27.2 modulli va asinxron arxitekturaga ega bo'lib, Python 3.9+ va `asynci
+ - **`utils/optimizer_guard.py`**: Genetik optimizator taklifini xavfsiz qo'llash (`decide_min_quality`) va YAML da faqat bitta kalitni atomik yangilash.
+ - **`utils/timeframes.py`**: Vaqt oynalari (sof funksiyalar). `resolve_htf(base, mtf_cfg)`: skaner oynasidan QAT'IY yuqori oyna (1h -> 4h) yoki `mtf.higher_tf`. `Watcher.htf_timeframe()` va `bot.py` shuni ishlatadi.
+ - **`utils/outcome.py`**: Virtual signal natijasi (sof funksiyalar). `bars_since`, `bars_needed`, `evaluate_outcome`: signal vaqtidan keyingi shamlarning high/low i; bir shamda SL va TP1 ikkalasi tegsa `LOSS (SL)`.
++- **`utils/launcher_path.py`**: Mijoz ilovasi (`mj_trading_client.py`) "Botni ishga tushirish" tugmasi uchun ishga tushirgich (`bot.bat`, `bot_bat.bat`, `bot_start.bat`) qidiruvi: ilova papkasi va joriy papka, 2 daraja yuqoriga; topilmasa qidirilgan papkalar ro'yxati ko'rsatiladi.
+ - **`utils/admin_errors.py`**: Admin panel (`mj_trading_admin.py`) uchun HTTP xatolarini tushunarli xabarga aylantiradi (`explain_http_error`). Portlar: litsenziya serveri `license_server.py` — **8090** (FastAPI, `/admin/*`), botning dashboardi — **8080** (Flask, `/admin/*` YO'Q). Panelning «Server / Domen» maydoni 8090 (yoki ommaviy domen) bo'lishi kerak.
+ - **Yahoo yuklash (`utils/exchange.py::_fetch_sync`)**: butun bot bo'yicha bir vaqtda <= 2 ta Yahoo so'rovi (`YAHOO_MAX_CONCURRENT`), 4 urinish va o'sib boruvchi pauza (1/3/6 s + tasodifiy qo'shimcha, qulfdan tashqarida). Yahoo cheklaganda tasodifiy tickerlar "no price data found" bilan yiqilardi; oxirgi sabab warning logida ko'rinadi. Monitor narx ololmasa signal PENDING qoladi va `[MONITOR] ... narx olinmadi` yoziladi.
+ - **`utils/signal_reconcile.py`**: MT5 deal tarixidan signal natijasi (sof funksiyalar). `build_closed_positions`, `match_signal` (symbol + yo'nalish + vaqt oynasi + kirish narxi yaqinligi, bitta pozitsiya bitta signalga), `classify` (`WIN/LOSS/BE (MT5)` + haqiqiy yopilish narxidan R), `estimate_server_offset` (broker server vaqti), `result_icon`.
+@@ -105,6 +106,7 @@ Har bir yangi funksiya quyidagi qatlamlar orqali o'tadi:
+ | 2026-12-17 | MT5 tarix oynasi: `history_window_end()` — barcha `history_deals_get` chaqiruvlarida `date_to` hozirdan 1 kun keyin (broker server soati UTC dan oldinda; kunlik/haftalik zarar chegarasi va statistika oxirgi ~2 soatdagi yopilgan bitimni ko'rmasdi). `get_deals_summary_by_magic` va `close_positions_by_magic` da ulanmagan MT5 tekshiruvi (tuple har doim "haqiqiy" edi). | Claude |
+ | 2026-12-17 | Yahoo so'rovlariga umumiy cheklov (<= 2 bir vaqtda), sabrli qayta urinish (1/3/6 s) va aniq xato sababi logda; monitorda "narx olinmadi" ogohlantirishi. | Claude |
+ | 2026-12-17 | Admin panel: noto'g'ri portga (8080) ulanganda xom HTML o'rniga sababi va to'g'ri port (8090) aytiladi (`utils/admin_errors.py`). | Claude |
++| 2026-12-17 | Mijoz ilovasi: "bot.bat topilmadi" — qidiruv ilova papkasidan va 3 ta nom bilan (`utils/launcher_path.py`), xatoda qidirilgan papkalar ko'rsatiladi. | Claude |
+ | 2026-12-10 | O'rnatishni tekshirish: `scripts/check_install.py`. C to'lqini `utils/spread_guard.py` ga tayanadi (u faqat `titan_signal_fix.zip` da): shu zip o'rnatilmasa bot `ImportError` bilan ishga tushmaydi. Skript yetishmayotgan/eski fayllarni zip nomi bilan ko'rsatadi. | Claude |
+ 
+ ---
+diff --git a/PATCH_NOTES.md b/PATCH_NOTES.md
+index b0e7765..c64b77e 100644
+--- a/PATCH_NOTES.md
++++ b/PATCH_NOTES.md
+@@ -40,6 +40,11 @@ cheklov ekanligi sandboxda sinab bo'lmaydi (Yahoo yopiq) — natijani konsolda k
+ «Server / Domen» = `http://127.0.0.1:8090`. Endi panel 404/403/5xx da xom HTML emas, sababini
+ aytadi (`utils/admin_errors.py`).
+ 
++**Mijoz ilovasi: "bot.bat fayli topilmadi".** Ilova faqat joriy papkadagi `bot.bat` ni qidirardi;
++repodagi fayl `bot_bat.bat` / `bot_start.bat`. Endi qidiruv ilova papkasidan boshlanadi,
++3 nom bilan va 2 daraja yuqoriga (`utils/launcher_path.py`). Tezkor yechim (patchsiz):
++`bot_bat.bat` nusxasini `bot.bat` deb nomlab, ilova turgan papkaga qo'ying.
++
+ **Cheklov.** Moslash: bir xil symbol + yo'nalish, signaldan keyin (<= 48 soat) ochilgan,
+ kirish narxi signal kirishidan <= 1.5 risk masofasida. MT5 deal vaqti — broker server
+ vaqti; u yangi tick bo'yicha aniqlanadi, aniqlanmasa kengroq oyna ishlatiladi.
+diff --git a/mj_trading_client.py b/mj_trading_client.py
+index 891bcae..7c33a82 100644
+--- a/mj_trading_client.py
++++ b/mj_trading_client.py
+@@ -5,9 +5,11 @@ import json
+ import hashlib
+ import requests
+ import subprocess
++import sys
+ import webbrowser
+ import tkinter as tk
+ from tkinter import ttk, filedialog, messagebox
++from utils import launcher_path
+ 
+ CFG_PATH = "mj_client_config.json"
+ DEFAULT_SERVER_URL = "https://tadbiko.uz"
+@@ -332,10 +334,21 @@ class MJTradingClientApp(tk.Tk):
+         if not self.refresh_license_status():
+             messagebox.showwarning("Obuna", "Botni ishga tushirish uchun faol obuna kerak.")
+             return
+-        if os.path.exists("bot.bat"):
+-            subprocess.Popen(["cmd", "/c", "start", "bot.bat"])
+-        else:
+-            messagebox.showerror("Xato", "bot.bat fayli topilmadi.")
++        app_dir = (
++            os.path.dirname(sys.executable)
++            if getattr(sys, "frozen", False)
++            else os.path.dirname(os.path.abspath(__file__))
++        )
++        dirs = launcher_path.search_dirs(app_dir, os.getcwd())
++        path = launcher_path.find_launcher(dirs)
++        if not path:
++            messagebox.showerror("Xato", launcher_path.not_found_message(dirs))
++            return
++        try:
++            # start "" <yo'l>: yo'lda bo'shliq bo'lsa ham to'g'ri ochiladi; bat o'z papkasidan ishlaydi
++            subprocess.Popen(["cmd", "/c", "start", "", path], cwd=os.path.dirname(path))
++        except OSError as e:
++            messagebox.showerror("Xato", f"Botni ishga tushirib bo'lmadi: {e}")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_launcher_path.py b/tests/test_launcher_path.py
+new file mode 100644
+index 0000000..cb22b4e
+--- /dev/null
++++ b/tests/test_launcher_path.py
+@@ -0,0 +1,67 @@
++"""utils/launcher_path.py: mijoz ilovasi bot ishga tushirgichini (bat) topishi.
++
++Holat: ilova "bot.bat fayli topilmadi" dedi — repoda fayl `bot_bat.bat`/`bot_start.bat`
++nomida, ilova esa faqat joriy papkadagi `bot.bat` ni qidirardi (EXE boshqa papkadan
++ishga tushsa ham topolmasdi).
++"""
++
++import os
++
++from utils import launcher_path as lp
++
++
++def touch(d, name):
++    p = d / name
++    p.write_text("@echo off\n", encoding="utf-8")
++    return str(p)
++
++
++def test_finds_bot_bat_first(tmp_path):
++    touch(tmp_path, "bot_start.bat")
++    want = touch(tmp_path, "bot.bat")
++    assert lp.find_launcher([str(tmp_path)]) == want
++
++
++def test_falls_back_to_the_repo_names(tmp_path):
++    want = touch(tmp_path, "bot_bat.bat")
++    assert lp.find_launcher([str(tmp_path)]) == want
++
++
++def test_bot_start_is_found_when_nothing_else_exists(tmp_path):
++    want = touch(tmp_path, "bot_start.bat")
++    assert lp.find_launcher([str(tmp_path)]) == want
++
++
++def test_earlier_directory_wins(tmp_path):
++    a, b = tmp_path / "a", tmp_path / "b"
++    a.mkdir()
++    b.mkdir()
++    touch(b, "bot.bat")
++    want = touch(a, "bot_start.bat")
++    assert lp.find_launcher([str(a), str(b)]) == want
++
++
++def test_returns_none_when_nothing_found(tmp_path):
++    assert lp.find_launcher([str(tmp_path), str(tmp_path / "missing")]) is None
++
++
++def test_search_dirs_include_app_dir_cwd_and_two_parents_without_duplicates(tmp_path):
++    app = tmp_path / "dist" / "MJ_TRADING"
++    app.mkdir(parents=True)
++    dirs = lp.search_dirs(app_dir=str(app), cwd=str(app))
++    assert dirs[0] == str(app)
++    assert str(tmp_path / "dist") in dirs and str(tmp_path) in dirs
++    assert len(dirs) == len(set(dirs))
++
++
++def test_launcher_in_project_root_is_found_from_a_nested_exe_folder(tmp_path):
++    want = touch(tmp_path, "bot_bat.bat")
++    app = tmp_path / "dist" / "MJ_TRADING"
++    app.mkdir(parents=True)
++    assert lp.find_launcher(lp.search_dirs(app_dir=str(app), cwd=str(app))) == want
++
++
++def test_not_found_message_lists_names_and_folders(tmp_path):
++    msg = lp.not_found_message([str(tmp_path)])
++    assert "bot.bat" in msg and "bot_start.bat" in msg and str(tmp_path) in msg
++    assert os.linesep in msg or "\n" in msg
+diff --git a/utils/launcher_path.py b/utils/launcher_path.py
+new file mode 100644
+index 0000000..f9d53f2
+--- /dev/null
++++ b/utils/launcher_path.py
+@@ -0,0 +1,54 @@
++"""Mijoz ilovasi (mj_trading_client.py) uchun bot ishga tushirgichini (bat) topish.
++
++Tkinter ga bog'liq emas — testlanadi. Fayl nomlari: `bot.bat` (hujjatlardagi nom),
++`bot_bat.bat` (repodagi nom, mazmuni bir xil) va `bot_start.bat` (24/7 orqa fon).
++Qidiruv ilova papkasidan boshlanadi (joriy papka emas) va 2 daraja yuqoriga ko'tariladi:
++EXE `dist\\MJ_TRADING\\` ichidan ishga tushsa ham loyiha papkasidagi fayl topiladi.
++"""
++
++import os
++from typing import Iterable, List, Optional
++
++LAUNCHER_NAMES = ("bot.bat", "bot_bat.bat", "bot_start.bat")
++PARENT_LEVELS = 2
++
++
++def search_dirs(app_dir: str, cwd: Optional[str] = None) -> List[str]:
++    """Qidiriladigan papkalar tartibi: ilova papkasi, joriy papka, ularning 2 daraja ota-papkalari."""
++    out: List[str] = []
++
++    def add(d: str) -> None:
++        d = os.path.abspath(d)
++        if d not in out:
++            out.append(d)
++
++    roots = [app_dir] + ([cwd] if cwd else [])
++    for root in roots:
++        add(root)
++    for root in roots:
++        cur = os.path.abspath(root)
++        for _ in range(PARENT_LEVELS):
++            cur = os.path.dirname(cur)
++            add(cur)
++    return out
++
++
++def find_launcher(dirs: Iterable[str], names: Iterable[str] = LAUNCHER_NAMES) -> Optional[str]:
++    """Birinchi mavjud ishga tushirgich yo'li (papka tartibi ustun, keyin nom tartibi)."""
++    names = tuple(names)
++    for d in dirs:
++        for n in names:
++            p = os.path.join(d, n)
++            if os.path.isfile(p):
++                return p
++    return None
++
++
++def not_found_message(dirs: Iterable[str], names: Iterable[str] = LAUNCHER_NAMES) -> str:
++    """Topilmaganda foydalanuvchiga nima qidirilgani va qayerdan aytiladigan matn."""
++    shown = "\n".join(f"  • {d}" for d in dirs)
++    return (
++        f"Botni ishga tushiruvchi fayl topilmadi ({', '.join(names)}).\n"
++        f"Qidirilgan papkalar:\n{shown}\n"
++        f"Faylni shu papkalardan biriga qo'ying (yoki ilovani loyiha papkasidan ishga tushiring)."
++    )
