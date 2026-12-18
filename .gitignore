@@ -106,3 +106,4 @@ bilim_bazasi/
 *.bak
 local.properties
 static/charts/*.png
+data/extras_state.json
